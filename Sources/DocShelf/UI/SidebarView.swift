@@ -186,7 +186,7 @@ private struct ScopeBar: View {
                     ) { app.searchIn(nil) }
                         .id("all")
 
-                    ForEach(app.library.docsets) { docset in
+                    ForEach(app.library.orderedDocsets) { docset in
                         ScopePill(
                             title: docset.title,
                             icon: app.icon(for: docset),
@@ -292,14 +292,19 @@ private struct LibraryList: View {
                 }
             }
 
-            Section("Installed") {
-                if app.library.docsets.isEmpty {
+            if app.library.docsets.isEmpty {
+                Section("Installed") {
                     Text("Nothing installed yet")
                         .foregroundStyle(.secondary)
                         .font(.app(.callout))
                 }
-                ForEach(app.library.docsets) { docset in
-                    DocsetRow(docset: docset)
+            }
+            // Languages and frameworks, then cheatsheets, then Rust crates.
+            ForEach(app.library.groups) { group in
+                Section(group.title) {
+                    ForEach(group.docsets) { docset in
+                        DocsetRow(docset: docset)
+                    }
                 }
             }
         }

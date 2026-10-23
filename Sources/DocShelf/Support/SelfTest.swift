@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 enum SelfTest {
     static var isRequested: Bool {
-        ["--selftest", "--snapshot", "--autoupdate-test", "--features-test", "--crates-test", "--outline-test", "--themes-test"].contains { CommandLine.arguments.contains($0) }
+        ["--selftest", "--snapshot", "--autoupdate-test", "--features-test", "--crates-test", "--outline-test", "--themes-test", "--copy-test"].contains { CommandLine.arguments.contains($0) }
     }
 
     /// `DocShelf --crates-test`: Cargo project parsing, crate doc builds (tracked + pinned),
@@ -241,6 +241,72 @@ enum SelfTest {
         exit(0)
     }
 
+    /// `DocShelf --copy-test <docsetID> [--page=<path>]`: copy buttons on every code block, native ones
+    /// hidden, and clicking copies the block's visible code. Restores your clipboard afterwards.
+    static func copyTest(_ app: AppModel) async {
+        func log(_ s: String) { print("[copy] \(s)"); fflush(stdout) }
+        func fail(_ s: String) -> Never { log("FAIL: \(s)"); exit(1) }
+        let args = CommandLine.arguments
+        let i = args.firstIndex(of: "--copy-test")!
+        let id = args.indices.contains(i + 1) ? args[i + 1] : "rs-axum"
+        app.library.scan()
+        guard let docset = app.library.docset(id: id) else { fail("\(id) not installed") }
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1100, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = app.reader.webView
+        window.orderFrontRegardless()
+        if let page = args.first(where: { $0.hasPrefix("--page=") })?.dropFirst(7) {
+            app.reader.open(docsetID: id, path: String(page))
+        } else {
+            app.reader.openIndex(of: docset)
+        }
+        try? await Task.sleep(for: .milliseconds(800))
+        while app.reader.isLoading { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .milliseconds(1500))
+        let web = app.reader.webView!
+        func js(_ code: String) async -> Any? { try? await web.evaluateJavaScript(code) }
+
+        let counts = await js("""
+        JSON.stringify({
+          pres: [...document.querySelectorAll('pre')].filter(p => p.textContent.trim() && p.closest('pre') === p).length,
+          buttons: document.querySelectorAll('pre > .ds-copy').length,
+          nativeVisible: [...document.querySelectorAll('.clip-button, pre > .buttons, .example-wrap .button-holder, .example-wrap .copy-button, button.copybtn')]
+            .filter(el => getComputedStyle(el).display !== 'none').length,
+          buttonStyle: (() => { const b = document.querySelector('.ds-copy'); if (!b) return null; const r = b.getBoundingClientRect(), p = b.parentElement.getBoundingClientRect(); return { fromTop: Math.round(r.top - p.top), fromRight: Math.round(p.right - r.right), w: Math.round(r.width) }; })()
+        })
+        """) as? String ?? "?"
+        log("page '\(app.reader.pageTitle)': \(counts)")
+        guard counts.contains("\"buttons\":"), let data = counts.data(using: .utf8),
+              let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pres = info["pres"] as? Int, let buttons = info["buttons"] as? Int, let native = info["nativeVisible"] as? Int
+        else { fail("could not read page state") }
+        if pres == 0 { fail("no code blocks on this page") }
+        if buttons != pres { fail("\(buttons) buttons for \(pres) code blocks") }
+        if native != 0 { fail("\(native) native copy buttons still visible") }
+
+        // Click the first button and compare the clipboard with the block's visible text.
+        let saved = NSPasteboard.general.string(forType: .string)
+        NSPasteboard.general.clearContents()
+        let expected = await js("""
+        (() => { const pre = document.querySelector('pre[data-ds-copy]'); const b = pre.querySelector('.ds-copy'); b.style.display = 'none';
+                 const t = pre.innerText.replace(/\\n+$/, ''); b.style.display = ''; b.click(); return t; })()
+        """) as? String ?? ""
+        try? await Task.sleep(for: .milliseconds(400))
+        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        let feedback = await js("document.querySelector('pre[data-ds-copy] .ds-copy').classList.contains('ds-copied')") as? Bool ?? false
+        NSPasteboard.general.clearContents()
+        if let saved { NSPasteboard.general.setString(saved, forType: .string) }
+        log("copied \(copied.count) chars, first line: '\(copied.split(separator: "\n").first ?? "")', feedback=\(feedback)")
+        if copied.isEmpty { fail("nothing copied") }
+        if copied.trimmingCharacters(in: .whitespacesAndNewlines) != expected.trimmingCharacters(in: .whitespacesAndNewlines) {
+            log("expected: \(expected.prefix(200))")
+            log("copied:   \(copied.prefix(200))")
+            fail("copied text differs from the visible code")
+        }
+        if !feedback { fail("no Copied feedback") }
+        log("PASS")
+        exit(0)
+    }
+
     /// A clean temporary bookmarks/history file for each test run.
     nonisolated static func freshUserDataFile() -> URL {
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("docshelf-selftest-userdata.json")
@@ -455,6 +521,7 @@ enum SelfTest {
         if args.contains("--crates-test") { return await cratesTest(app) }
         if args.contains("--outline-test") { return await outlineTest(app) }
         if args.contains("--themes-test") { return await themesTest(app) }
+        if args.contains("--copy-test") { return await copyTest(app) }
         if let i = args.firstIndex(of: "--snapshot") {
             let dir = args.indices.contains(i + 1) ? args[i + 1] : NSTemporaryDirectory() + "docshelf-snapshots"
             return await snapshots(app, to: URL(fileURLWithPath: dir))

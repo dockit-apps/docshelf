@@ -34,10 +34,12 @@ struct HomeView: View {
                 }
 
                 if !app.library.docsets.isEmpty {
-                    section("Your Library") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)], spacing: 14) {
-                            ForEach(app.library.docsets) { docset in
-                                LibraryTile(docset: docset)
+                    ForEach(app.library.groups) { group in
+                        section(group.title == "Docsets" ? "Your Library" : group.title) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)], spacing: 14) {
+                                ForEach(group.docsets) { docset in
+                                    LibraryTile(docset: docset)
+                                }
                             }
                         }
                     }

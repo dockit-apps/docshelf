@@ -9,6 +9,27 @@ final class DocsetLibrary {
 
     func docset(id: String) -> Docset? { docsets.first { $0.id == id } }
 
+    /// A labeled group of installed docsets, for sectioned lists.
+    struct Group: Identifiable {
+        let title: String
+        let docsets: [Docset]
+        var id: String { title }
+    }
+
+    /// Installed docsets grouped by kind: languages and frameworks first, then cheatsheets,
+    /// then Rust crates. Empty groups are left out; each group stays sorted by title.
+    var groups: [Group] {
+        let crates = docsets.filter { $0.meta?.kind == .package }
+        let cheatsheets = docsets.filter { $0.meta?.kind == .cheatsheet }
+        let languages = docsets.filter { $0.meta?.kind != .package && $0.meta?.kind != .cheatsheet }
+        return [Group(title: "Docsets", docsets: languages),
+                Group(title: "Cheatsheets", docsets: cheatsheets),
+                Group(title: "Rust Crates", docsets: crates)].filter { !$0.docsets.isEmpty }
+    }
+
+    /// All docsets in group order (languages, cheatsheets, crates).
+    var orderedDocsets: [Docset] { groups.flatMap(\.docsets) }
+
     func scan() {
         let folders = (try? FileManager.default.contentsOfDirectory(
             at: Paths.docsets,

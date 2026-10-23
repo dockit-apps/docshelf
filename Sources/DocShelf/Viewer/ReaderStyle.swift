@@ -60,6 +60,33 @@ enum ReaderStyle {
     body.rustdoc { --desktop-sidebar-width: 0px !important; }
     """
 
+    /// Always on: DocShelf's copy button on code blocks. Docs' own copy buttons (and mdBook's
+    /// playground buttons, which need the internet) are hidden so every docset behaves the same.
+    static let copyCSS = """
+    pre[data-ds-copy] { position: relative; }
+    pre.ds-copying .ds-copy, pre.ds-copying .buttons, pre.ds-copying .button-holder,
+    pre.ds-copying .line-numbers, pre.ds-copying .linenos, pre.ds-copying .lineno,
+    pre.ds-copying .line-number, pre.ds-copying [class*="line-numbers"], pre.ds-copying .gutter { display: none !important; }
+    .ds-copy {
+      position: absolute; top: 8px; right: 8px; z-index: 5;
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 26px; min-width: 26px; padding: 0 7px; box-sizing: border-box;
+      border-radius: 7px; border: 1px solid rgba(127, 127, 127, 0.35);
+      background: rgba(127, 127, 127, 0.18); color: inherit; opacity: 0;
+      font: 500 11px/1 -apple-system, system-ui, sans-serif; cursor: pointer;
+      transition: opacity 0.15s ease, background-color 0.15s ease;
+      -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    }
+    pre[data-ds-copy]:hover .ds-copy, .ds-copy:focus-visible, .ds-copy.ds-copied { opacity: 1; }
+    .ds-copy:hover { background: rgba(127, 127, 127, 0.3); }
+    .ds-copy svg { width: 14px; height: 14px; flex: none; }
+    .ds-copy .ds-copy-label { display: none; }
+    .ds-copy.ds-copied .ds-copy-label { display: inline; }
+    .clip-button, pre > .buttons, .example-wrap .button-holder, .example-wrap .copy-button,
+    button.copybtn, .copy-to-clipboard-button, clipboard-copy, .code-copy-button,
+    [class*="copyButton"], [class*="CopyButton"], .highlight .copy, .copy-code-button { display: none !important; }
+    """
+
     /// Always on: highlights the symbol you jumped to from search.
     static let flashCSS = """
     .ds-flash {
@@ -74,7 +101,7 @@ enum ReaderStyle {
 
     static func script(options: Options) -> String {
         let css: [String: String] = [
-            "enhanced": enhancedCSS, "flash": flashCSS,
+            "enhanced": enhancedCSS, "flash": flashCSS, "copy": copyCSS,
             "rustdoc": rustdocNoSidebarCSS, "rustdocFix": rustdocBackgroundFixCSS,
             "mdbookFix": mdbookBackgroundFixCSS,
         ]
@@ -125,7 +152,7 @@ enum ReaderStyle {
             const isRustdoc = !!document.querySelector('body.rustdoc, meta[name="rustdoc-vars"]');
             const isMdbook = !isRustdoc && !!document.querySelector('#mdbook-menu-bar, #menu-bar, .menu-bar')
               && getComputedStyle(root).getPropertyValue('--bg').trim() !== '';
-            style.textContent = CSS.flash + (opts.enhanced ? CSS.enhanced : '')
+            style.textContent = CSS.flash + CSS.copy + (opts.enhanced ? CSS.enhanced : '')
               + (opts.hideRustdocSidebar ? CSS.rustdoc : '')
               + (isRustdoc ? CSS.rustdocFix : '') + (isMdbook ? CSS.mdbookFix : '');
             post({ type: 'theme', dark: !pageIsLight() });
@@ -219,6 +246,48 @@ enum ReaderStyle {
             setTimeout(() => el.classList.remove('ds-flash'), 2400);
           }
 
+          // Copy buttons on code blocks. Text goes to the app (clipboard APIs aren't available
+          // to local doc pages). Hidden lines (display: none) and line numbers are left out.
+          const copyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+          const checkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+          // The code exactly as displayed: innerText keeps line breaks from block layout (rustdoc's
+          // `where` clauses) and skips hidden lines; our button and line numbers are hidden meanwhile.
+          function codeText(pre) {
+            pre.classList.add('ds-copying');
+            const text = pre.innerText;
+            pre.classList.remove('ds-copying');
+            return text.replace(/\\n+$/, '');
+          }
+          function addCopyButtons() {
+            document.querySelectorAll('pre').forEach((pre) => {
+              if (pre.hasAttribute('data-ds-copy') || pre.closest('pre') !== pre || !pre.textContent.trim()) return;
+              pre.setAttribute('data-ds-copy', '');
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = 'ds-copy';
+              button.title = 'Copy code';
+              button.setAttribute('aria-label', 'Copy code');
+              button.innerHTML = copyIcon + '<span class="ds-copy-label">Copied</span>';
+              button.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                post({ type: 'copy', text: codeText(pre) });
+                button.classList.add('ds-copied');
+                button.innerHTML = checkIcon + '<span class="ds-copy-label">Copied</span>';
+                clearTimeout(button.__reset);
+                button.__reset = setTimeout(() => {
+                  button.classList.remove('ds-copied');
+                  button.innerHTML = copyIcon + '<span class="ds-copy-label">Copied</span>';
+                }, 1600);
+              });
+              // Keep the button pinned to the visible corner when the code scrolls sideways.
+              pre.addEventListener('scroll', () => {
+                button.style.transform = 'translateX(' + pre.scrollLeft + 'px)';
+              }, { passive: true });
+              pre.appendChild(button);
+            });
+          }
+
           window.__docshelf = {
             apply,
             scrollTo(i) {
@@ -239,12 +308,12 @@ enum ReaderStyle {
           };
 
           apply();
-          const ready = () => { apply(); outline(); spy(); flashTarget(); };
+          const ready = () => { apply(); outline(); spy(); flashTarget(); addCopyButtons(); };
           if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
           else ready();
           addEventListener('hashchange', flashTarget);
           // Stylesheets and rustdoc's theme script may still be loading at DOMContentLoaded.
-          addEventListener('load', () => apply());
+          addEventListener('load', () => { apply(); addCopyButtons(); });
           addEventListener('mousedown', () => post({ type: 'focus' }), true);
           let frame = 0;
           addEventListener('scroll', () => {

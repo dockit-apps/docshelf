@@ -229,6 +229,10 @@ final class ReaderModel: NSObject, Identifiable {
             activeHeading = message["index"] as? Int ?? -1
         case "focus":
             onFocus?()
+        case "copy":
+            guard let text = message["text"] as? String else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
         case "theme":
             // Overscroll area matches the page's own (original) background.
             let dark = message["dark"] as? Bool ?? false
