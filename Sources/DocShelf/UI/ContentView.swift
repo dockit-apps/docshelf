@@ -24,19 +24,14 @@ struct ContentView: View {
 
 extension View {
     /// Applies the theme's appearance, accent, font, text color and window background.
-    @ViewBuilder
     func themed(_ theme: Theme) -> some View {
-        let base = self
+        self
             .preferredColorScheme(theme.scheme)
             .tint(theme.accentColor)
             .font(.app(.body))
             .animation(.smooth(duration: 0.35), value: theme.id)
-        if let text = theme.textColor, let deep = theme.backgroundDeep {
-            base
-                .foregroundStyle(text)
-                .containerBackground(Color(hex: deep), for: .window)
-        } else {
-            base
-        }
+            .foregroundStyle(theme.textColor)
+            .containerBackground(Color(hex: theme.deep), for: .window)
+            .toolbarBackground(Color(hex: theme.deep), for: .windowToolbar)
     }
 }

@@ -34,6 +34,8 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             DownloadsTray()
         }
+        // The theme's window color rather than the system sidebar material.
+        .background(ThemeColors.deep.ignoresSafeArea())
         .animation(.snappy(duration: 0.22), value: app.searchScope)
         .onChange(of: app.searchFocusRequest) { searchFocused = true }
         .onChange(of: searchFocused) { _, focused in app.isSearchFieldFocused = focused }

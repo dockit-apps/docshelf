@@ -121,12 +121,12 @@ private struct FilterPill: View {
         Button(action: action) {
             Text(title)
                 .font(.app(.callout).weight(isOn ? .bold : .regular))
-                .foregroundStyle(isOn ? Color(hex: 0x1D2021) : .primary)
+                .foregroundStyle(isOn ? ThemeColors.deep : .primary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
-                // Selected: filled Gruvbox cream. Others: dark with a subtle border.
-                .background(Capsule().fill(Color(hex: isOn ? 0xEBDBB2 : (hovering ? 0x3C3836 : 0x282828))))
-                .overlay(Capsule().strokeBorder(Color(hex: isOn ? 0xEBDBB2 : 0x504945), lineWidth: 1))
+                // Selected: filled with the text color. Others: card color with a subtle border.
+                .background(Capsule().fill(isOn ? ThemeColors.text : (hovering ? ThemeColors.raised : ThemeColors.base)))
+                .overlay(Capsule().strokeBorder(isOn ? ThemeColors.text : ThemeColors.border, lineWidth: 1))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

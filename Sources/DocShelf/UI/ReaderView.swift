@@ -107,7 +107,7 @@ private struct ReaderPane: View {
                     }
             } else {
                 EmptyTabView()
-                    .background(Color(hex: 0x1D2021), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(ThemeColors.paper, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .onTapGesture { app.tabs.focus(tab) }
             }
         }
@@ -237,7 +237,7 @@ private struct TabChip: View {
         .padding(.trailing, 6)
         .padding(.vertical, 5)
         .background(
-            Capsule().fill(isVisible ? Color(hex: 0x3C3836) : Color.clear)
+            Capsule().fill(isVisible ? ThemeColors.raised : Color.clear)
         )
         .overlay(
             Capsule().strokeBorder(isFocused && app.tabs.isSplit ? ThemeColors.accent.opacity(0.7) : .clear, lineWidth: 1)

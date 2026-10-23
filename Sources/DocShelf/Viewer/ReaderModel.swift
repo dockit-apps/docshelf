@@ -124,9 +124,7 @@ final class ReaderModel: NSObject, Identifiable {
     // MARK: Styling
 
     private var pageColors: (paper: UInt32, ink: UInt32)? {
-        let theme = ThemeStore.shared.current
-        let dark = theme.scheme.map { $0 == .dark } ?? systemDark
-        return settings.themePages ? theme.pageColors(systemDark: dark) : nil
+        settings.themePages ? ThemeStore.shared.current.pageColors : nil
     }
 
     private var styleOptions: ReaderStyle.Options {

@@ -7,8 +7,8 @@ struct DocShelfApp: App {
     init() {
         // Lets `swift run` behave like a normal app (dock icon, key window).
         NSApplication.shared.setActivationPolicy(.regular)
-        // The app is always Gruvbox Dark Hard, so AppKit chrome (menus, scroll views) stays dark too.
-        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        // AppKit chrome (menus, scroll views, web views) follows the theme's light/dark mode.
+        ThemeStore.shared.applyAppearance()
     }
 
     var body: some Scene {
@@ -82,6 +82,13 @@ struct DocShelfApp: App {
                     .keyboardShortcut("2")
             }
             CommandGroup(after: .toolbar) {
+                Picker("Theme", selection: Binding(
+                    get: { ThemeStore.shared.current.id },
+                    set: { ThemeStore.shared.select(id: $0) }
+                )) {
+                    ForEach(Theme.all) { Text($0.name).tag($0.id) }
+                }
+                Divider()
                 Button("Zoom In") { ReaderSettings.shared.zoom(by: 0.1) }
                     .keyboardShortcut("+")
                 Button("Zoom Out") { ReaderSettings.shared.zoom(by: -0.1) }
@@ -90,6 +97,11 @@ struct DocShelfApp: App {
                     .keyboardShortcut("0")
                 Divider()
             }
+        }
+
+        Settings {
+            SettingsView()
+                .environment(app)
         }
     }
 }

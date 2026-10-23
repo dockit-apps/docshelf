@@ -74,6 +74,7 @@ final class AppModel {
 
     init() {
         tabs = ReaderTabs(library: library)
+        ThemeStore.shared.onChange = { [weak tabs] in tabs?.tabs.forEach { $0.applyStyle() } }
         crates.onBuilt = { [unowned self] request, version, bundle in
             try installCrate(request, version: version, bundle: bundle)
         }

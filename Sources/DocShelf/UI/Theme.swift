@@ -2,7 +2,8 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// A color scheme for the whole app, optionally recoloring doc pages to match.
+/// A complete color theme: every surface, text, accent and palette color the app draws with.
+/// Doc pages are recolored to `paper` / `text` when "Match Pages to Theme" is on.
 struct Theme: Identifiable, Equatable {
     struct Palette: Equatable {
         let red, orange, yellow, green, aqua, blue, purple, gray: UInt32
@@ -11,27 +12,33 @@ struct Theme: Identifiable, Equatable {
     let id: String
     let name: String
     let subtitle: String
-    /// nil follows the macOS appearance.
-    let scheme: ColorScheme?
-    /// Window background, deepest background (sidebar / edges), raised surface.
-    let background: UInt32?
-    let backgroundDeep: UInt32?
-    let surface: UInt32?
-    let text: UInt32?
-    let accent: UInt32?
-    let palette: Palette?
+    let scheme: ColorScheme
+    /// Window and sidebar background (the outermost layer).
+    let deep: UInt32
+    /// Content background behind cards.
+    let base: UInt32
+    /// Cards, chips and icon tiles; also the hover state of cards.
+    let raised: UInt32
+    let border: UInt32
+    /// Button fill (kept neutral so the accent stays reserved for small highlights).
+    let control: UInt32
+    let text: UInt32
+    let muted: UInt32
+    let accent: UInt32
+    /// Background that doc pages are recolored to.
+    let paper: UInt32
+    let palette: Palette
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 
-    var isSystem: Bool { background == nil }
+    var isDark: Bool { scheme == .dark }
 
     // MARK: Resolved colors
 
-    var accentColor: Color { accent.map(Color.init(hex:)) ?? .accentColor }
-    var textColor: Color? { text.map(Color.init(hex:)) }
+    var accentColor: Color { Color(hex: accent) }
+    var textColor: Color { Color(hex: text) }
 
     func color(_ swatch: Swatch) -> Color {
-        guard let palette else { return swatch.systemColor }
         let hex: UInt32 = switch swatch {
         case .red: palette.red
         case .orange, .brown: palette.orange
@@ -45,97 +52,168 @@ struct Theme: Identifiable, Equatable {
         return Color(hex: hex)
     }
 
-    /// Nine colors for the ambient mesh gradient behind home / catalog / reader.
-    func meshColors(dark: Bool) -> [Color] {
-        guard let background, let deep = backgroundDeep, let palette else {
-            return dark ? AmbientBackground.systemDark : AmbientBackground.systemLight
-        }
-        let accent = accent ?? palette.blue
-        let isDarkTheme = scheme == .dark
-        let amount = isDarkTheme ? 0.10 : 0.07
+    /// Nine colors for the soft mesh gradient behind home, catalog and reader.
+    var meshColors: [Color] {
+        let amount = isDark ? 0.08 : 0.06
         return [
-            Color(hex: deep), Color(hex: mix(background, accent, amount)), Color(hex: mix(deep, palette.purple, amount * 0.8)),
-            Color(hex: mix(background, palette.blue, amount * 0.7)), Color(hex: background), Color(hex: mix(background, palette.yellow, amount * 0.6)),
-            Color(hex: mix(deep, palette.aqua, amount * 0.7)), Color(hex: mix(background, accent, amount * 0.5)), Color(hex: deep),
+            Color(hex: deep), Color(hex: mix(base, accent, amount)), Color(hex: mix(deep, palette.purple, amount * 0.8)),
+            Color(hex: mix(base, palette.blue, amount * 0.7)), Color(hex: base), Color(hex: mix(base, palette.yellow, amount * 0.6)),
+            Color(hex: mix(deep, palette.aqua, amount * 0.7)), Color(hex: mix(base, accent, amount * 0.5)), Color(hex: deep),
         ]
     }
 
-    /// How doc pages are recolored: page white → `paper`, page black → `ink`. nil leaves pages untouched.
-    func pageColors(systemDark: Bool) -> (paper: UInt32, ink: UInt32)? {
-        if let background, let text { return (scheme == .dark ? (backgroundDeep ?? background) : background, text) }
-        return systemDark ? (0x1E1E1F, 0xE4E4E6) : nil
-    }
+    /// How doc pages are recolored: page white → `paper`, page black → `text`.
+    var pageColors: (paper: UInt32, ink: UInt32) { (paper, text) }
 }
 
 /// Semantic colors used for entry-type badges; themes map them onto their palette.
 enum Swatch {
     case red, orange, yellow, green, aqua, blue, purple, gray, pink, brown, teal, indigo, mint, cyan
-
-    var systemColor: Color {
-        switch self {
-        case .red: .red
-        case .orange: .orange
-        case .yellow: .yellow
-        case .green: .green
-        case .aqua, .teal: .teal
-        case .blue: .blue
-        case .purple: .purple
-        case .gray: .gray
-        case .pink: .pink
-        case .brown: .brown
-        case .indigo: .indigo
-        case .mint: .mint
-        case .cyan: .cyan
-        }
-    }
 }
 
 extension Theme {
-    /// The app's one and only theme.
+    /// Charcoal and cream from the app icon, with a calm sage accent.
+    static let shelf = Theme(
+        id: "shelf", name: "Shelf", subtitle: "Charcoal and cream, sage accent", scheme: .dark,
+        deep: 0x1F1F1E, base: 0x262625, raised: 0x323230, border: 0x3E3E3B, control: 0x3A3A37,
+        text: 0xE4E5D8, muted: 0x7E7F75, accent: 0x9FB59A, paper: 0x2B2B2B,
+        palette: .init(red: 0xD08A7E, orange: 0xD2A379, yellow: 0xD8C38F, green: 0x9FB59A,
+                       aqua: 0x8FB8B0, blue: 0x8EA8C3, purple: 0xB59CB6, gray: 0x8C8C83)
+    )
+
     static let gruvboxDarkHard = Theme(
-        id: "gruvbox-dark-hard", name: "Gruvbox Dark Hard", subtitle: "Retro groove, high contrast",
-        scheme: .dark, background: 0x282828, backgroundDeep: 0x1D2021, surface: 0x3C3836, text: 0xEBDBB2, accent: 0xD65D0E,
+        id: "gruvbox-dark-hard", name: "Gruvbox Dark Hard", subtitle: "Retro groove, high contrast", scheme: .dark,
+        deep: 0x1D2021, base: 0x282828, raised: 0x32302F, border: 0x3C3836, control: 0x504945,
+        text: 0xEBDBB2, muted: 0x928374, accent: 0xD65D0E, paper: 0x1D2021,
         palette: .init(red: 0xFB4934, orange: 0xFE8019, yellow: 0xFABD2F, green: 0xB8BB26,
                        aqua: 0x8EC07C, blue: 0x83A598, purple: 0xD3869B, gray: 0x928374)
     )
+
+    static let gruvboxLight = Theme(
+        id: "gruvbox-light", name: "Gruvbox Light", subtitle: "Warm paper, soft ink", scheme: .light,
+        deep: 0xF2E5BC, base: 0xFBF1C7, raised: 0xEBDBB2, border: 0xD5C4A1, control: 0xD5C4A1,
+        text: 0x3C3836, muted: 0x7C6F64, accent: 0xAF3A03, paper: 0xFBF1C7,
+        palette: .init(red: 0x9D0006, orange: 0xAF3A03, yellow: 0xB57614, green: 0x79740E,
+                       aqua: 0x427B58, blue: 0x076678, purple: 0x8F3F71, gray: 0x928374)
+    )
+
+    static let catppuccinMocha = Theme(
+        id: "catppuccin-mocha", name: "Catppuccin Mocha", subtitle: "Soothing pastels", scheme: .dark,
+        deep: 0x181825, base: 0x1E1E2E, raised: 0x313244, border: 0x45475A, control: 0x45475A,
+        text: 0xCDD6F4, muted: 0x9399B2, accent: 0xCBA6F7, paper: 0x1E1E2E,
+        palette: .init(red: 0xF38BA8, orange: 0xFAB387, yellow: 0xF9E2AF, green: 0xA6E3A1,
+                       aqua: 0x94E2D5, blue: 0x89B4FA, purple: 0xCBA6F7, gray: 0x7F849C)
+    )
+
+    static let catppuccinLatte = Theme(
+        id: "catppuccin-latte", name: "Catppuccin Latte", subtitle: "Pastels in daylight", scheme: .light,
+        deep: 0xE6E9EF, base: 0xEFF1F5, raised: 0xDCE0E8, border: 0xCCD0DA, control: 0xCCD0DA,
+        text: 0x4C4F69, muted: 0x7C7F93, accent: 0x8839EF, paper: 0xEFF1F5,
+        palette: .init(red: 0xD20F39, orange: 0xFE640B, yellow: 0xDF8E1D, green: 0x40A02B,
+                       aqua: 0x179299, blue: 0x1E66F5, purple: 0x8839EF, gray: 0x8C8FA1)
+    )
+
+    static let tokyoNight = Theme(
+        id: "tokyo-night", name: "Tokyo Night", subtitle: "Neon city after dark", scheme: .dark,
+        deep: 0x16161E, base: 0x1A1B26, raised: 0x24283B, border: 0x292E42, control: 0x3B4261,
+        text: 0xC0CAF5, muted: 0x737AA2, accent: 0x7AA2F7, paper: 0x1A1B26,
+        palette: .init(red: 0xF7768E, orange: 0xFF9E64, yellow: 0xE0AF68, green: 0x9ECE6A,
+                       aqua: 0x7DCFFF, blue: 0x7AA2F7, purple: 0xBB9AF7, gray: 0x565F89)
+    )
+
+    static let nord = Theme(
+        id: "nord", name: "Nord", subtitle: "Arctic, north-bluish", scheme: .dark,
+        deep: 0x242933, base: 0x2E3440, raised: 0x3B4252, border: 0x434C5E, control: 0x4C566A,
+        text: 0xD8DEE9, muted: 0x7B88A1, accent: 0x88C0D0, paper: 0x2E3440,
+        palette: .init(red: 0xBF616A, orange: 0xD08770, yellow: 0xEBCB8B, green: 0xA3BE8C,
+                       aqua: 0x8FBCBB, blue: 0x81A1C1, purple: 0xB48EAD, gray: 0x616E88)
+    )
+
+    static let rosePine = Theme(
+        id: "rose-pine", name: "Rosé Pine", subtitle: "Soho vibes, muted rose", scheme: .dark,
+        deep: 0x191724, base: 0x1F1D2E, raised: 0x26233A, border: 0x403D52, control: 0x403D52,
+        text: 0xE0DEF4, muted: 0x908CAA, accent: 0xEBBCBA, paper: 0x1F1D2E,
+        palette: .init(red: 0xEB6F92, orange: 0xEA9A97, yellow: 0xF6C177, green: 0x95B1AC,
+                       aqua: 0x9CCFD8, blue: 0x3E8FB0, purple: 0xC4A7E7, gray: 0x6E6A86)
+    )
+
+    static let everforest = Theme(
+        id: "everforest", name: "Everforest", subtitle: "Green, soft and earthy", scheme: .dark,
+        deep: 0x232A2E, base: 0x2D353B, raised: 0x343F44, border: 0x3D484D, control: 0x475258,
+        text: 0xD3C6AA, muted: 0x859289, accent: 0xA7C080, paper: 0x2D353B,
+        palette: .init(red: 0xE67E80, orange: 0xE69875, yellow: 0xDBBC7F, green: 0xA7C080,
+                       aqua: 0x83C092, blue: 0x7FBBB3, purple: 0xD699B6, gray: 0x859289)
+    )
+
+    static let all: [Theme] = [
+        .shelf, .gruvboxDarkHard, .gruvboxLight, .catppuccinMocha, .catppuccinLatte,
+        .tokyoNight, .nord, .rosePine, .everforest,
+    ]
 }
 
-/// Holds the app theme (fixed to Gruvbox Dark Hard), readable from any view.
+/// The selected theme, readable from any view (SwiftUI tracks it through Observation).
 @Observable
 @MainActor
 final class ThemeStore {
     static let shared = ThemeStore()
 
-    let current = Theme.gruvboxDarkHard
+    var current: Theme {
+        didSet {
+            guard current != oldValue else { return }
+            UserDefaults.standard.set(current.id, forKey: "theme")
+            applyAppearance()
+            onChange?()
+        }
+    }
 
-    private init() {}
-}
+    /// Called after the theme changes (open doc pages re-apply their colors).
+    @ObservationIgnored var onChange: (() -> Void)?
 
-/// Shorthand for the current theme's accent, used where `Color.accentColor` would be.
-@MainActor
-enum ThemeColors {
-    static var accent: Color { ThemeStore.shared.current.accentColor }
-    static func swatch(_ swatch: Swatch) -> Color { ThemeStore.shared.current.color(swatch) }
-    /// Gruvbox bg2: the fill for buttons, so orange stays reserved for small accents.
-    static let button = Color(hex: 0x504945)
-}
+    private init() {
+        let saved = UserDefaults.standard.string(forKey: "theme")
+        current = Theme.all.first { $0.id == saved } ?? .shelf
+    }
 
-extension View {
-    /// Solid Gruvbox card surface. Much cheaper than live glass in long scrolling grids.
-    func cardSurface(cornerRadius: CGFloat, hovering: Bool = false) -> some View {
-        background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color(hex: hovering ? 0x32302F : 0x282828))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color(hex: hovering ? 0x504945 : 0x3C3836), lineWidth: 1)
-        )
+    /// Keeps AppKit chrome (menus, scroll bars, web views) in the theme's light/dark mode.
+    func applyAppearance() {
+        NSApplication.shared.appearance = NSAppearance(named: current.isDark ? .darkAqua : .aqua)
+    }
+
+    func select(id: String) {
+        if let theme = Theme.all.first(where: { $0.id == id }) { current = theme }
     }
 }
 
+/// Shorthands for the current theme's colors.
+@MainActor
+enum ThemeColors {
+    private static var theme: Theme { ThemeStore.shared.current }
+    static var accent: Color { theme.accentColor }
+    static func swatch(_ swatch: Swatch) -> Color { theme.color(swatch) }
+    /// Neutral button fill, so the accent stays reserved for small highlights.
+    static var button: Color { Color(hex: theme.control) }
+    static var deep: Color { Color(hex: theme.deep) }
+    static var base: Color { Color(hex: theme.base) }
+    static var raised: Color { Color(hex: theme.raised) }
+    static var border: Color { Color(hex: theme.border) }
+    static var paper: Color { Color(hex: theme.paper) }
+    static var text: Color { theme.textColor }
+}
+
 extension View {
-    /// Gruvbox-neutral glass button (warm gray instead of the orange accent).
+    /// Solid card surface in the theme's colors. Much cheaper than live glass in long scrolling grids.
+    func cardSurface(cornerRadius: CGFloat, hovering: Bool = false) -> some View {
+        background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(hovering ? ThemeColors.raised : ThemeColors.base)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(hovering ? Color(hex: ThemeStore.shared.current.control) : ThemeColors.border, lineWidth: 1)
+        )
+    }
+
+    /// Neutral glass button tinted with the theme's control color.
     func neutralButton(prominent: Bool = false) -> some View {
         Group {
             if prominent {

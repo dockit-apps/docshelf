@@ -9,12 +9,14 @@ enum DocsetPalette {
     private static var cache: [String: Color] = [:]
 
     static func color(for id: String, icon: NSImage?) -> Color {
-        if let cached = cache[id] { return cached }
+        // Keyed by theme too: colors snap to the current theme's palette.
+        let key = ThemeStore.shared.current.id + "|" + id
+        if let cached = cache[key] { return cached }
         let raw = brandColor(for: id)
             ?? icon.flatMap(dominantColor).map(Color.init(nsColor:))
             ?? fallback(for: id)
         let color = snapToTheme(raw)
-        cache[id] = color
+        cache[key] = color
         return color
     }
 
@@ -54,7 +56,7 @@ enum DocsetPalette {
 
     private static func snapToTheme(_ color: Color) -> Color {
         let theme = ThemeStore.shared.current
-        guard theme.palette != nil, let ns = NSColor(color).usingColorSpace(.sRGB) else { return color }
+        guard let ns = NSColor(color).usingColorSpace(.sRGB) else { return color }
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0
         ns.getHue(&h, saturation: &s, brightness: &b, alpha: nil)
         if s < 0.15 { return theme.color(.gray) }

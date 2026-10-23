@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 enum SelfTest {
     static var isRequested: Bool {
-        ["--selftest", "--snapshot", "--autoupdate-test", "--features-test", "--crates-test", "--outline-test"].contains { CommandLine.arguments.contains($0) }
+        ["--selftest", "--snapshot", "--autoupdate-test", "--features-test", "--crates-test", "--outline-test", "--themes-test"].contains { CommandLine.arguments.contains($0) }
     }
 
     /// `DocShelf --crates-test`: Cargo project parsing, crate doc builds (tracked + pinned),
@@ -187,6 +187,49 @@ enum SelfTest {
             if top < -5 || (top > 120 && !atBottom) { fail("did not scroll to heading") }
             if app.reader.activeHeading != target.index { fail("active heading not tracked") }
         }
+        log("PASS")
+        exit(0)
+    }
+
+    /// `DocShelf --themes-test`: switches through every theme on a light doc page (Java) and checks
+    /// the page is recolored to that theme's paper color and the app appearance follows.
+    static func themesTest(_ app: AppModel) async {
+        func log(_ s: String) { print("[themes] \(s)"); fflush(stdout) }
+        func fail(_ s: String) -> Never { log("FAIL: \(s)"); exit(1) }
+        app.library.scan()
+        guard let java = app.library.docset(id: "Java") else { fail("Java docset not installed") }
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = app.reader.webView
+        window.orderFrontRegardless()
+        ReaderSettings.shared.themePages = true
+        app.open(java)
+        try? await Task.sleep(for: .milliseconds(800))
+        while app.reader.isLoading { try? await Task.sleep(for: .milliseconds(100)) }
+        let saved = ThemeStore.shared.current
+        for theme in Theme.all {
+            ThemeStore.shared.current = theme
+            try? await Task.sleep(for: .milliseconds(700))
+            let image: NSImage? = await withCheckedContinuation { cont in
+                app.reader.webView.takeSnapshot(with: nil) { image, _ in cont.resume(returning: image) }
+            }
+            guard let tiff = image?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { fail("no snapshot") }
+            var counts: [UInt32: Int] = [:]
+            for x in stride(from: 0, to: rep.pixelsWide, by: 9) {
+                for y in stride(from: 0, to: rep.pixelsHigh, by: 9) {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let hex = UInt32(c.redComponent * 255) << 16 | UInt32(c.greenComponent * 255) << 8 | UInt32(c.blueComponent * 255)
+                    counts[hex, default: 0] += 1
+                }
+            }
+            let dominant = counts.max { $0.value < $1.value }?.key ?? 0
+            func channels(_ v: UInt32) -> [Int] { [Int(v >> 16 & 0xFF), Int(v >> 8 & 0xFF), Int(v & 0xFF)] }
+            let distance = zip(channels(dominant), channels(theme.paper)).map { abs($0 - $1) }.max() ?? 255
+            let appearance = NSApp.appearance?.name.rawValue ?? "nil"
+            log("\(theme.name.padding(toLength: 18, withPad: " ", startingAt: 0)) page #\(String(format: "%06X", dominant)) paper #\(String(format: "%06X", theme.paper)) Δ\(distance) appearance=\(appearance)")
+            if distance > 24 { fail("\(theme.name): page not recolored to paper") }
+            if (appearance == NSAppearance.Name.darkAqua.rawValue) != theme.isDark { fail("\(theme.name): wrong appearance") }
+        }
+        ThemeStore.shared.current = saved
         log("PASS")
         exit(0)
     }
@@ -375,6 +418,25 @@ enum SelfTest {
         await capture("5-catalog")
         app.route = .home
         await capture("6-home-again")
+
+        // Every theme: the reader on a light doc page, then the Settings window once.
+        let saved = ThemeStore.shared.current
+        if let java = app.library.docset(id: "Java") { app.open(java) }
+        for theme in Theme.all {
+            ThemeStore.shared.current = theme
+            await capture("theme-\(theme.id)")
+        }
+        ThemeStore.shared.current = saved
+        let settingsWindow = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 680, height: 640),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+        let settingsHost = NSHostingView(rootView: SettingsView().environment(app))
+        settingsWindow.contentView = settingsHost
+        settingsWindow.orderFrontRegardless()
+        try? await Task.sleep(for: .milliseconds(1500))
+        if let rep = settingsHost.bitmapImageRepForCachingDisplay(in: settingsHost.bounds) {
+            settingsHost.cacheDisplay(in: settingsHost.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("settings.png"))
+        }
         print("[snapshot] wrote to \(dir.path)")
         exit(0)
     }
@@ -385,6 +447,7 @@ enum SelfTest {
         if args.contains("--features-test") { return await featuresTest(app) }
         if args.contains("--crates-test") { return await cratesTest(app) }
         if args.contains("--outline-test") { return await outlineTest(app) }
+        if args.contains("--themes-test") { return await themesTest(app) }
         if let i = args.firstIndex(of: "--snapshot") {
             let dir = args.indices.contains(i + 1) ? args[i + 1] : NSTemporaryDirectory() + "docshelf-snapshots"
             return await snapshots(app, to: URL(fileURLWithPath: dir))
@@ -481,7 +544,7 @@ enum SelfTest {
         ReaderSettings.shared.themePages = true
         try? await Task.sleep(for: .milliseconds(400))
         let themed = await pageJS("document.documentElement.classList.contains('ds-themed')") as? Bool ?? false
-        let expected = theme.pageColors(systemDark: true).map { String(format: "%06X", $0.paper) } ?? "-"
+        let expected = String(format: "%06X", theme.pageColors.paper)
         log("theme \(theme.name): ds-themed=\(themed) dominant=#\(await dominantPixel()) expected≈#\(expected)")
         let colors = await pageJS("JSON.stringify([getComputedStyle(document.body).backgroundColor, getComputedStyle(document.documentElement).backgroundColor, getComputedStyle(document.body).color, matchMedia('(prefers-color-scheme: dark)').matches, document.readyState])") as? String ?? "?"
         log("page colors [body bg, html bg, text, prefersDark, readyState]: \(colors)")

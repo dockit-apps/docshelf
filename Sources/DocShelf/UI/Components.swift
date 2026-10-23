@@ -8,7 +8,7 @@ struct DocsetIconView: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(ThemeStore.shared.current.surface.map { Color(hex: $0) } ?? Color(nsColor: .controlBackgroundColor))
+                .fill(ThemeColors.raised)
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                         .strokeBorder(.separator.opacity(0.6), lineWidth: 0.5)
@@ -118,8 +118,6 @@ struct Chip: View {
 /// Soft mesh gradient behind the home, catalog and reader screens. Static on purpose:
 /// an animated background forces every card above it to redraw while scrolling.
 struct AmbientBackground: View {
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
         MeshGradient(
             width: 3, height: 3,
@@ -128,7 +126,7 @@ struct AmbientBackground: View {
                 [0, 0.5], [0.55, 0.45], [1, 0.5],
                 [0, 1], [0.5, 1], [1, 1],
             ],
-            colors: ThemeStore.shared.current.meshColors(dark: scheme == .dark)
+            colors: ThemeStore.shared.current.meshColors
         )
         .ignoresSafeArea()
     }
