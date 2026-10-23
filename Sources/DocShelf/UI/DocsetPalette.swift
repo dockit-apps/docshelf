@@ -120,6 +120,7 @@ enum DocsetPalette {
 
 extension AppModel {
     func color(forDocsetID id: String) -> Color {
-        DocsetPalette.color(for: id, icon: icon(forDocsetID: id))
+        // Pinned versions share their language's color.
+        DocsetPalette.color(for: library.docset(id: id)?.catalogName ?? id, icon: icon(forDocsetID: id))
     }
 }

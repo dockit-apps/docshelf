@@ -30,14 +30,16 @@ final class DocsetLibrary {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try fm.moveItem(at: bundle, to: folder.appendingPathComponent(bundle.lastPathComponent))
 
+        let pinned = entry.pinnedFrom != nil
         let meta = InstalledMeta(
-            name: entry.name,
-            title: entry.title,
+            name: entry.pinnedFrom ?? entry.name,
+            title: pinned ? "\(entry.title) \(entry.version)" : entry.title,
             version: entry.version,
             revision: entry.revision,
             kind: entry.kind,
             keywords: entry.keywords,
-            installedAt: Date()
+            installedAt: Date(),
+            pinned: pinned ? true : nil
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -59,7 +61,7 @@ final class DocsetLibrary {
     }
 
     func hasUpdate(_ docset: Docset, in catalog: CatalogService) -> Bool {
-        guard let meta = docset.meta, let entry = catalog.entry(named: meta.name) else { return false }
+        guard let meta = docset.meta, meta.pinned != true, let entry = catalog.entry(named: meta.name) else { return false }
         return entry.version != meta.version || entry.revision != meta.revision
     }
 }

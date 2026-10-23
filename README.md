@@ -10,6 +10,7 @@ scripts/build-app.sh release --open    # builds build/DocShelf.app and launches 
 swift scripts/make-icon.swift Resources/AppIcon.icns  # regenerate the app icon
 swift run                              # quick debug run
 .build/debug/DocShelf --selftest Bash  # headless end-to-end check (download → index → search → render)
+.build/debug/DocShelf --features-test  # versions, tabs, split view, bookmarks, history
 ```
 
 Requires macOS 26+. Only the Command Line Tools are needed. Full Xcode is not
@@ -55,6 +56,12 @@ Sources/DocShelf/
 
 - `⌘K`: search. Use `↑`/`↓` to move through results and `↩` to open one.
 - Type `py:join` to search only the Python docset.
+- `⌘T` / `⌘W`: new / close tab, `⌃Tab` / `⌃⇧Tab`: next / previous tab
+- `⌘↩` / `⌥↩` on a search result: open in a new tab / split view. `⌘`-click links to open them in a new tab.
+- `⌘\`: split view (two pages side by side)
+- `⌘D`: bookmark the page. Bookmarks and recently viewed pages appear on Home.
+- Backspace in the empty search field removes the language filter.
+- The clock button on a catalog card installs a specific older version next to the latest one. Pinned versions are never auto-updated.
 - `⌘[` / `⌘]`: back / forward
 - `⌘+` / `⌘-` / `⌘0`: zoom
 - `⌘1` / `⌘2`: Library / Get Docsets

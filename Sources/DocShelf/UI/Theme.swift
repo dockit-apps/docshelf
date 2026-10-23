@@ -121,6 +121,20 @@ enum ThemeColors {
 }
 
 extension View {
+    /// Solid Gruvbox card surface. Much cheaper than live glass in long scrolling grids.
+    func cardSurface(cornerRadius: CGFloat, hovering: Bool = false) -> some View {
+        background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color(hex: hovering ? 0x32302F : 0x282828))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color(hex: hovering ? 0x504945 : 0x3C3836), lineWidth: 1)
+        )
+    }
+}
+
+extension View {
     /// Gruvbox-neutral glass button (warm gray instead of the orange accent).
     func neutralButton(prominent: Bool = false) -> some View {
         Group {

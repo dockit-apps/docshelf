@@ -4,14 +4,20 @@ import Foundation
 struct CatalogEntry: Codable, Identifiable, Hashable {
     enum Kind: String, CaseIterable, Codable {
         case official, contributed, cheatsheet
+        /// Rust crate docs built locally with `cargo doc`.
+        case package
 
         var label: String {
             switch self {
             case .official: "Official"
             case .contributed: "Community"
             case .cheatsheet: "Cheatsheets"
+            case .package: "Rust Crates"
             }
         }
+
+        /// Kinds that come from Kapeli's feeds.
+        static let feedKinds: [Kind] = [.official, .contributed, .cheatsheet]
     }
 
     /// Unique name; community docsets end in `_Contrib`, cheatsheets in `_Cheatsheet`
@@ -25,8 +31,26 @@ struct CatalogEntry: Codable, Identifiable, Hashable {
     var size: Int64?
     var keywords: [String]
     let urls: [String]
+    /// Older versions that can be installed side by side (newest first).
+    var otherVersions: [VersionRef] = []
+    /// Set on a pinned-version entry: the catalog name it was derived from (e.g. "Python").
+    var pinnedFrom: String?
+
+    struct VersionRef: Codable, Hashable, Identifiable {
+        let version: String
+        let url: String
+        var id: String { version }
+    }
 
     var id: String { name }
+
+    /// An entry that installs one specific version next to the latest, e.g. "Python@3.12.6".
+    func pinned(_ ref: VersionRef) -> CatalogEntry {
+        CatalogEntry(
+            name: "\(name)@\(ref.version)", title: title, version: ref.version, revision: "0", kind: kind,
+            iconBase64: iconBase64, size: nil, keywords: keywords, urls: [ref.url], pinnedFrom: name
+        )
+    }
     var downloadURLs: [URL] { urls.compactMap(URL.init(string:)) }
     var searchText: String { (title + " " + name + " " + keywords.joined(separator: " ")).lowercased() }
 
@@ -57,16 +81,26 @@ enum CatalogSources {
             .map { $0.replacingOccurrences(of: "http://", with: "https://") }
         guard !urls.isEmpty else { return nil }
         let (version, revision) = splitVersion(rawVersion)
+        let others = (firstMatch(#"<other-versions>(.*?)</other-versions>"#, in: xml)).map { allMatches(#"<name>(.*?)</name>"#, in: $0) } ?? []
         return CatalogEntry(
             name: name, title: name.replacingOccurrences(of: "_", with: " "),
             version: version, revision: revision, kind: .official,
-            iconBase64: nil, size: nil, keywords: [], urls: urls
+            iconBase64: nil, size: nil, keywords: [], urls: urls,
+            otherVersions: others.filter { $0 != version }.map {
+                CatalogEntry.VersionRef(version: $0, url: "https://kapeli.com/feeds/zzz/versions/\(name)/\($0)/\(name).tgz")
+            }
         )
     }
 
     /// Parses Kapeli's community index (`user_contributed/build/index.json`).
     static func contributed(_ data: Data) -> [CatalogEntry] {
-        struct Index: Decodable { let docsets: [String: Item] }
+        struct Index: Decodable { let docsets: [String: LossyItem] }
+        // The index is hand-edited: version lists contain {"_comment": …} objects and
+        // entries sometimes drift from the schema, so every level decodes leniently.
+        struct LossyItem: Decodable {
+            let value: Item?
+            init(from decoder: Decoder) throws { value = try? Item(from: decoder) }
+        }
         struct Item: Decodable {
             let name: String?
             let version: String?
@@ -74,16 +108,45 @@ enum CatalogSources {
             let icon: String?
             let icon2x: String?
             let aliases: [String]?
-            enum CodingKeys: String, CodingKey { case name, version, archive, icon, aliases, icon2x = "icon@2x" }
+            let specificVersions: [Specific]?
+            enum CodingKeys: String, CodingKey {
+                case name, version, archive, icon, aliases, icon2x = "icon@2x", specificVersions = "specific_versions"
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                archive = try c.decode(String.self, forKey: .archive)
+                name = try? c.decodeIfPresent(String.self, forKey: .name)
+                version = try? c.decodeIfPresent(String.self, forKey: .version)
+                icon = try? c.decodeIfPresent(String.self, forKey: .icon)
+                icon2x = try? c.decodeIfPresent(String.self, forKey: .icon2x)
+                aliases = try? c.decodeIfPresent([String].self, forKey: .aliases)
+                specificVersions = try? c.decodeIfPresent([Specific].self, forKey: .specificVersions)
+            }
+        }
+        struct Specific: Decodable {
+            let version: String?
+            let archive: String?
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                version = try? c.decodeIfPresent(String.self, forKey: .version)
+                archive = try? c.decodeIfPresent(String.self, forKey: .archive)
+            }
+            enum CodingKeys: String, CodingKey { case version, archive }
         }
         guard let index = try? JSONDecoder().decode(Index.self, from: data) else { return [] }
-        return index.docsets.map { key, item in
+        return index.docsets.compactMap { key, lossy -> CatalogEntry? in
+            guard let item = lossy.value else { return nil }
             let (version, revision) = splitVersion(item.version ?? "")
             return CatalogEntry(
                 name: key + "_Contrib", title: item.name ?? key,
                 version: version, revision: revision, kind: .contributed,
                 iconBase64: item.icon2x ?? item.icon, size: nil, keywords: item.aliases ?? [],
-                urls: ["https://kapeli.com/feeds/zzz/user_contributed/build/\(key)/\(item.archive)"]
+                urls: ["https://kapeli.com/feeds/zzz/user_contributed/build/\(key)/\(item.archive)"],
+                otherVersions: (item.specificVersions ?? []).compactMap { specific -> CatalogEntry.VersionRef? in
+                    guard let version = specific.version, let archive = specific.archive, version != item.version else { return nil }
+                    return CatalogEntry.VersionRef(version: version, url: "https://kapeli.com/feeds/zzz/user_contributed/build/\(key)/\(archive)")
+                }
             )
         }
     }

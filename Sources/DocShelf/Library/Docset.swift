@@ -9,6 +9,8 @@ struct InstalledMeta: Codable {
     var kind: CatalogEntry.Kind
     var keywords: [String]
     var installedAt: Date
+    /// A specific older version installed next to the latest; never auto-updated.
+    var pinned: Bool?
 }
 
 /// An installed docset on disk.
@@ -26,6 +28,9 @@ struct Docset: Identifiable, Hashable {
     var documentsURL: URL { bundleURL.appendingPathComponent("Contents/Resources/Documents", isDirectory: true) }
     var indexDatabaseURL: URL { bundleURL.appendingPathComponent("Contents/Resources/docSet.dsidx") }
     var version: String? { meta?.version }
+    /// Catalog name this docset was installed from ("Python" for "Python@3.12.6").
+    var catalogName: String { meta?.name ?? id }
+    var isPinned: Bool { meta?.pinned == true }
 
     /// Prefixes usable in search, e.g. `py:` or `python3:`.
     var keywords: [String] {

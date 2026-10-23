@@ -21,6 +21,12 @@ struct DocShelfApp: App {
         .defaultSize(width: 1320, height: 860)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Tab") { app.newTab() }
+                    .keyboardShortcut("t")
+                Button("Close Tab") { app.closeTabOrWindow() }
+                    .keyboardShortcut("w")
+            }
             CommandGroup(after: .appInfo) {
                 Toggle("Automatically Update Docsets", isOn: Binding(
                     get: { app.autoUpdate },
@@ -43,9 +49,24 @@ struct DocShelfApp: App {
                     .keyboardShortcut("g", modifiers: [.command, .shift])
                     .disabled(app.route != .reader || app.reader.findText.isEmpty)
                 Divider()
-                Button(app.reader.showOutline ? "Hide Page Outline" : "Show Page Outline") { app.reader.showOutline.toggle() }
+                Button(ReaderSettings.shared.showOutline ? "Hide Page Outline" : "Show Page Outline") { ReaderSettings.shared.showOutline.toggle() }
                     .keyboardShortcut("o", modifiers: [.command, .option])
                     .disabled(app.route != .reader)
+            }
+            CommandMenu("Tabs") {
+                Button("Next Tab") { app.tabs.selectNext(1) }
+                    .keyboardShortcut(.tab, modifiers: .control)
+                Button("Previous Tab") { app.tabs.selectNext(-1) }
+                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Divider()
+                Button(app.tabs.isSplit ? "Close Split View" : "Split View") { app.tabs.toggleSplit(); app.route = .reader }
+                    .keyboardShortcut("\\")
+                Divider()
+                Button(app.userData.isBookmarked(app.reader.currentPage) ? "Remove Bookmark" : "Bookmark Page") {
+                    if let page = app.reader.currentPage { app.userData.toggleBookmark(page) }
+                }
+                .keyboardShortcut("d")
+                .disabled(!app.reader.hasPage)
             }
             CommandMenu("Navigate") {
                 Button("Back") { app.reader.goBack() }
@@ -61,11 +82,11 @@ struct DocShelfApp: App {
                     .keyboardShortcut("2")
             }
             CommandGroup(after: .toolbar) {
-                Button("Zoom In") { app.reader.zoom(by: 0.1) }
+                Button("Zoom In") { ReaderSettings.shared.zoom(by: 0.1) }
                     .keyboardShortcut("+")
-                Button("Zoom Out") { app.reader.zoom(by: -0.1) }
+                Button("Zoom Out") { ReaderSettings.shared.zoom(by: -0.1) }
                     .keyboardShortcut("-")
-                Button("Actual Size") { app.reader.resetZoom() }
+                Button("Actual Size") { ReaderSettings.shared.resetZoom() }
                     .keyboardShortcut("0")
                 Divider()
             }

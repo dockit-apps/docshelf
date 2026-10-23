@@ -6,6 +6,8 @@ import Foundation
 enum ReaderStyle {
     struct Options: Codable {
         var enhanced: Bool
+        /// Hide rustdoc's left sidebar (DocShelf has its own search and outline).
+        var hideRustdocSidebar: Bool
         /// Recolors light pages to the theme; nil leaves them untouched.
         var map: PageMap?
     }
@@ -59,6 +61,12 @@ enum ReaderStyle {
     h1, h2, h3, h4, h5, h6 { scroll-margin-top: 24px; }
     """
 
+    /// Rustdoc pages only (`body.rustdoc`): drop the left sidebar and its resize handle.
+    static let rustdocNoSidebarCSS = """
+    body.rustdoc nav.sidebar, body.rustdoc .sidebar-resizer { display: none !important; }
+    body.rustdoc { --desktop-sidebar-width: 0px !important; }
+    """
+
     /// Always on: highlights the symbol you jumped to from search.
     static let flashCSS = """
     .ds-flash {
@@ -82,7 +90,7 @@ enum ReaderStyle {
     """
 
     static func script(options: Options) -> String {
-        let css: [String: String] = ["enhanced": enhancedCSS, "flash": flashCSS, "themed": themedCSS]
+        let css: [String: String] = ["enhanced": enhancedCSS, "flash": flashCSS, "themed": themedCSS, "rustdoc": rustdocNoSidebarCSS]
         let cssJSON = (try? JSONSerialization.data(withJSONObject: css)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let optionsJSON = (try? JSONEncoder().encode(options)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return """
@@ -93,15 +101,25 @@ enum ReaderStyle {
           const post = (m) => { try { window.webkit.messageHandlers.docshelf.postMessage(m); } catch (e) {} };
 
           function pageIsLight() {
-            const probe = (el) => {
-              if (!el) return null;
+            const luminanceOf = (el) => {
               const m = getComputedStyle(el).backgroundColor.match(/[\\d.]+/g);
               if (!m) return null;
               const [r, g, b, a = 1] = m.map(Number);
-              if (a < 0.1) return null;
-              return 0.299 * r + 0.587 * g + 0.114 * b > 140;
+              return a < 0.1 ? null : 0.299 * r + 0.587 * g + 0.114 * b;
             };
-            return probe(document.body) ?? probe(document.documentElement) ?? true;
+            // What's actually on screen: walk up from a few points to the first opaque background.
+            const behind = (x, y) => {
+              for (let el = document.elementFromPoint(innerWidth * x, innerHeight * y); el; el = el.parentElement) {
+                const l = luminanceOf(el);
+                if (l !== null) return l;
+              }
+              return null;
+            };
+            const votes = [[0.5, 0.5], [0.5, 0.25], [0.3, 0.7], [0.7, 0.7], [0.5, 0.9]]
+              .map(([x, y]) => behind(x, y)).filter((l) => l !== null);
+            if (votes.length) return votes.filter((l) => l > 140).length >= votes.length / 2;
+            const fallback = (document.body && luminanceOf(document.body)) ?? luminanceOf(document.documentElement);
+            return fallback === null ? true : fallback > 140;
           }
 
           function filters(map) {
@@ -125,7 +143,11 @@ enum ReaderStyle {
 
           function apply(next) {
             // Swift omits nil keys, so a missing map means "off".
-            if (next) { opts.enhanced = !!next.enhanced; opts.map = next.map || null; }
+            if (next) {
+              opts.enhanced = !!next.enhanced;
+              opts.hideRustdocSidebar = !!next.hideRustdocSidebar;
+              opts.map = next.map || null;
+            }
             const root = document.documentElement;
             let style = document.getElementById('docshelf-style');
             if (!style) {
@@ -147,32 +169,81 @@ enum ReaderStyle {
             } else if (holder) {
               holder.remove();
             }
-            style.textContent = CSS.flash + (opts.enhanced ? CSS.enhanced : '') + (themed ? CSS.themed : '');
+            style.textContent = CSS.flash + (opts.enhanced ? CSS.enhanced : '') + (themed ? CSS.themed : '')
+              + (opts.hideRustdocSidebar ? CSS.rustdoc : '');
             root.classList.toggle('ds-themed', themed);
             post({ type: 'theme', themed: themed, dark: !pageIsLight() });
           }
 
           let headings = [];
+          // Headings of the page content only: skip navigation, sidebars and fixed/sticky panels
+          // (rustdoc's sidebar has its own "Sections"/"Crate Items" headings).
+          function isContentHeading(h) {
+            if (h.offsetParent === null || !h.textContent.trim()) return false;
+            if (h.closest('nav, aside, header, footer, [role="navigation"], .sidebar, .sidebar-elems, #sidebar, .toc, #toc')) return false;
+            for (let el = h; el && el !== document.body; el = el.parentElement) {
+              const position = getComputedStyle(el).position;
+              if (position === 'fixed' || position === 'sticky') return false;
+            }
+            return true;
+          }
+          // Visible label: without anchor links, buttons and "§"/"¶"/"#" marks.
+          function headingText(h) {
+            const clone = h.cloneNode(true);
+            clone.querySelectorAll('button, .anchor, a.doc-anchor, .headerlink, .hash-link, .sr-only, .visually-hidden, .copy-path, rustdoc-toolbar').forEach((el) => el.remove());
+            let text = clone.textContent.replace(/\\s+/g, ' ').replace(/^[\\s§¶#]+|[\\s§¶#]+$/g, '').trim();
+            // rustdoc code headings are full signatures; keep just the name.
+            if (h.classList.contains('code-header') || h.querySelector('.code-header')) {
+              const fn = text.match(/\\bfn\\s+([A-Za-z0-9_]+)/);
+              if (fn) return fn[1] + '()';
+              const member = text.match(/\\b(type|const)\\s+([A-Za-z0-9_]+)/);
+              if (member && !text.startsWith('impl')) return member[1] + ' ' + member[2];
+              text = text.replace(/where\\s.*$/, '').trim();
+            }
+            return text.length > 80 ? text.slice(0, 79) + '…' : text;
+          }
           function outline() {
-            headings = [...document.querySelectorAll('h1, h2, h3, h4')]
-              .filter((h) => h.offsetParent !== null && h.textContent.trim().length > 0);
+            document.querySelectorAll('[data-ds-outline]').forEach((h) => h.removeAttribute('data-ds-outline'));
+            headings = [...document.querySelectorAll('h1, h2, h3, h4')].filter(isContentHeading);
+            headings.forEach((h) => h.setAttribute('data-ds-outline', ''));
             post({
               type: 'outline',
-              items: headings.map((h, i) => ({
-                index: i,
-                level: Number(h.tagName[1]),
-                text: h.textContent.replace(/\\s+/g, ' ').replace(/[¶#]\\s*$/, '').trim().slice(0, 140),
-              })),
+              items: headings.map((h, i) => ({ index: i, level: Number(h.tagName[1]), text: headingText(h) }))
+                .filter((item) => item.text.length > 0),
             });
           }
 
+          // Active = the last heading that has scrolled past the top (document order not assumed).
           let active = -2;
+          // A heading picked from the outline stays active while it's on screen, even when the
+          // page can't scroll it to the top (end of page). Cleared as soon as the user scrolls.
+          let pinned = -1;
+          ['wheel', 'keydown', 'mousedown', 'touchstart'].forEach((type) =>
+            addEventListener(type, () => { pinned = -1; }, { passive: true, capture: true }));
           function spy() {
-            let current = -1;
-            for (let i = 0; i < headings.length; i++) {
-              if (headings[i].getBoundingClientRect().top < 90) current = i; else break;
+            if (pinned >= 0 && headings[pinned]) {
+              const top = headings[pinned].getBoundingClientRect().top;
+              if (top >= -5 && top < innerHeight) {
+                if (active !== pinned) { active = pinned; post({ type: 'active', index: pinned }); }
+                return;
+              }
             }
+            let current = -1, best = -Infinity;
+            headings.forEach((h, i) => {
+              const top = h.getBoundingClientRect().top;
+              if (top < 90 && top > best) { best = top; current = i; }
+            });
+            if (current === -1 && headings.length) current = 0;
             if (current !== active) { active = current; post({ type: 'active', index: current }); }
+          }
+
+          // The element that actually scrolls: the window, or an inner container (some doc themes).
+          function scrollerOf(el) {
+            for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+              const overflow = getComputedStyle(p).overflowY;
+              if ((overflow === 'auto' || overflow === 'scroll') && p.scrollHeight > p.clientHeight) return p;
+            }
+            return null;
           }
 
           function flashTarget() {
@@ -196,7 +267,18 @@ enum ReaderStyle {
             apply,
             scrollTo(i) {
               const h = headings[i];
-              if (h) h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              if (!h) return;
+              const scroller = scrollerOf(h);
+              const offset = 16;
+              if (scroller) {
+                const top = h.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - offset;
+                scroller.scrollTo({ top, behavior: 'smooth' });
+              } else {
+                window.scrollTo({ top: h.getBoundingClientRect().top + window.scrollY - offset, behavior: 'smooth' });
+              }
+              pinned = i;
+              active = i;
+              post({ type: 'active', index: i });
             },
           };
 
@@ -205,6 +287,9 @@ enum ReaderStyle {
           if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
           else ready();
           addEventListener('hashchange', flashTarget);
+          // Stylesheets may still be loading at DOMContentLoaded; re-check colors once they are.
+          addEventListener('load', () => apply());
+          addEventListener('mousedown', () => post({ type: 'focus' }), true);
           let frame = 0;
           addEventListener('scroll', () => {
             if (frame) return;

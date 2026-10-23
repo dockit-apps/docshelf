@@ -3,13 +3,17 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(AppModel.self) private var app
     @FocusState private var searchFocused: Bool
+    @ViewState private var backspaceMonitor = MonitorBox()
+
+    final class MonitorBox { var value: Any? }
 
     private var isSearching: Bool { !app.query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         @Bindable var app = app
         VStack(spacing: 0) {
-            SearchField(query: $app.query, focused: $searchFocused, onMove: moveSelection, onSubmit: submit)
+            SearchField(query: $app.query, focused: $searchFocused, onMove: moveSelection, onSubmit: { submit() },
+                        onSubmitTarget: { submit(in: $0) })
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
                 .padding(.bottom, 8)
@@ -32,7 +36,27 @@ struct SidebarView: View {
         }
         .animation(.snappy(duration: 0.22), value: app.searchScope)
         .onChange(of: app.searchFocusRequest) { searchFocused = true }
-        .onAppear { searchFocused = true }
+        .onChange(of: searchFocused) { _, focused in app.isSearchFieldFocused = focused }
+        .onAppear {
+            searchFocused = true
+            installBackspaceMonitor()
+        }
+        .onDisappear {
+            if let monitor = backspaceMonitor.value { NSEvent.removeMonitor(monitor) }
+            backspaceMonitor.value = nil
+        }
+    }
+
+    /// Backspace in the empty search field removes the language token. The text field
+    /// swallows Backspace before SwiftUI's key handlers see it, so watch key events directly.
+    private func installBackspaceMonitor() {
+        guard backspaceMonitor.value == nil else { return }
+        backspaceMonitor.value = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [app] event in
+            let isBackspace = event.keyCode == 51
+            guard isBackspace, app.isSearchFieldFocused, app.query.isEmpty, app.searchScope != nil else { return event }
+            app.searchScope = nil
+            return nil
+        }
     }
 
     private func moveSelection(_ delta: Int) {
@@ -43,9 +67,9 @@ struct SidebarView: View {
         app.selectedHitID = hits[next].id
     }
 
-    private func submit() {
+    private func submit(in target: AppModel.OpenTarget = .current) {
         if app.selectedHitID == nil { moveSelection(1) }
-        if let hit = app.search.hits.first(where: { $0.id == app.selectedHitID }) { app.open(hit) }
+        if let hit = app.search.hits.first(where: { $0.id == app.selectedHitID }) { app.open(hit, in: target) }
     }
 }
 
@@ -57,6 +81,7 @@ private struct SearchField: View {
     var focused: FocusState<Bool>.Binding
     let onMove: (Int) -> Void
     let onSubmit: () -> Void
+    let onSubmitTarget: (AppModel.OpenTarget) -> Void
 
     private var scope: Docset? { app.searchScope.flatMap(app.library.docset(id:)) }
 
@@ -76,14 +101,14 @@ private struct SearchField: View {
                 .font(.app(size: 14))
                 .focused(focused)
                 .onSubmit(onSubmit)
+                .onKeyPress(keys: [.return]) { press in
+                    // ⌘↩ opens the selected result in a new tab, ⌥↩ in split view.
+                    if press.modifiers.contains(.command) { onSubmitTarget(.newTab); return .handled }
+                    if press.modifiers.contains(.option) { onSubmitTarget(.split); return .handled }
+                    return .ignored
+                }
                 .onKeyPress(.downArrow) { onMove(1); return .handled }
                 .onKeyPress(.upArrow) { onMove(-1); return .handled }
-                .onKeyPress(.delete) {
-                    // Backspace on an empty field removes the language token.
-                    guard query.isEmpty, app.searchScope != nil else { return .ignored }
-                    app.searchScope = nil
-                    return .handled
-                }
                 .onKeyPress(.escape) {
                     if !query.isEmpty { query = ""; return .handled }
                     if app.searchScope != nil { app.searchScope = nil; return .handled }
@@ -355,6 +380,7 @@ struct DocsetContextMenu: View {
 
     var body: some View {
         Button("Open") { app.open(docset) }
+        Button("Open in New Tab") { app.open(docset, in: .newTab) }
         Button("Search in \(docset.title)") { app.searchIn(docset) }
         if let entry = app.catalog.entry(named: docset.id), app.hasUpdate(entry) {
             Button("Update to \(entry.version)") { app.downloads.download(entry) }
@@ -550,5 +576,9 @@ private struct ResultRow: View {
             }
         }
         .padding(.vertical, 3)
+        .contextMenu {
+            Button("Open in New Tab") { app.open(hit, in: .newTab) }
+            Button("Open in Split View") { app.open(hit, in: .split) }
+        }
     }
 }

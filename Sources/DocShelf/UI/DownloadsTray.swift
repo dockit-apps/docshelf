@@ -36,8 +36,22 @@ struct DownloadsTray: View {
                 .glassEffect(.regular, in: .rect(cornerRadius: 16))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if !app.crates.jobs.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Building crate docs")
+                        .font(.app(.caption).weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(app.crates.jobs) { job in
+                        CrateJobRow(job: job)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
-        .padding(app.notices.isEmpty && jobs.isEmpty ? 0 : 10)
+        .padding(app.notices.isEmpty && jobs.isEmpty && app.crates.jobs.isEmpty ? 0 : 10)
         .animation(.smooth, value: jobs.map(\.id))
         .animation(.smooth, value: app.notices.map(\.id))
     }
@@ -75,6 +89,39 @@ private struct JobRow: View {
                 Button { app.downloads.cancel(job.entry) } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct CrateJobRow: View {
+    @Environment(AppModel.self) private var app
+    let job: CrateBuilder.Job
+
+    var body: some View {
+        HStack(spacing: 10) {
+            DocsetIconView(image: app.catalog.entry(named: "Rust").flatMap(app.catalog.icon(for:)), size: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(job.request.crate + (job.version.map { " \($0)" } ?? ""))
+                    .font(.app(.callout))
+                    .lineLimit(1)
+                switch job.phase {
+                case .queued:
+                    Text("Waiting…").font(.app(.caption2)).foregroundStyle(.secondary)
+                case let .building(status):
+                    Text(status).font(.app(.caption2)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                case let .failed(message):
+                    Text(message).font(.app(.caption2)).foregroundStyle(ThemeColors.swatch(.red)).lineLimit(3)
+                }
+            }
+            Spacer(minLength: 0)
+            if case .failed = job.phase {
+                Button { app.crates.build(job.request) } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                Button { app.crates.dismiss(job) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+            } else {
+                ProgressRing(progress: nil, size: 16)
             }
         }
     }

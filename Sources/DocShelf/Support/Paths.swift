@@ -2,7 +2,7 @@ import Foundation
 
 /// On-disk layout:
 ///   ~/Library/Application Support/DocShelf/
-///     catalog-v2.json              merged catalog (Kapeli feeds + Zeal metadata)
+///     catalog-v3.json              merged catalog (Kapeli feeds + Zeal metadata)
 ///     Docsets/<Name>/<X>.docset    installed docset bundle
 ///     Docsets/<Name>/meta.json     version info written on install
 ///     Docsets/<Name>/icon.png      icon taken from the catalog
@@ -14,7 +14,7 @@ enum Paths {
     )
     static let docsets: URL = ensure(appSupport.appendingPathComponent("Docsets", isDirectory: true))
     static let staging: URL = ensure(appSupport.appendingPathComponent("Staging", isDirectory: true))
-    static let catalogCache = appSupport.appendingPathComponent("catalog-v2.json")
+    static let catalogCache = appSupport.appendingPathComponent("catalog-v3.json")
 
     private static func ensure(_ url: URL) -> URL {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

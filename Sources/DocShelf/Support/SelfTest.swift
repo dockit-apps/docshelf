@@ -6,7 +6,286 @@ import SwiftUI
 @MainActor
 enum SelfTest {
     static var isRequested: Bool {
-        ["--selftest", "--snapshot", "--autoupdate-test"].contains { CommandLine.arguments.contains($0) }
+        ["--selftest", "--snapshot", "--autoupdate-test", "--features-test", "--crates-test", "--outline-test"].contains { CommandLine.arguments.contains($0) }
+    }
+
+    /// `DocShelf --crates-test`: Cargo project parsing, crate doc builds (tracked + pinned),
+    /// search, rendering and the crates.io update path. Removes what it installed.
+    static func cratesTest(_ app: AppModel) async {
+        func log(_ s: String) { print("[crates] \(s)"); fflush(stdout) }
+        func fail(_ s: String) -> Never { log("FAIL: \(s)"); exit(1) }
+        func check(_ ok: Bool, _ what: String) { if !ok { fail(what) } }
+        func waitBuilds() async {
+            let start = Date()
+            while !app.crates.jobs.isEmpty {
+                if let failed = app.crates.jobs.first(where: { if case .failed = $0.phase { true } else { false } }) {
+                    fail("build failed: \(failed.request.crate): \(failed.phase)")
+                }
+                if Date().timeIntervalSince(start) > 600 { fail("build timed out") }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+
+        // 1. Cargo project parsing.
+        let project = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("docshelf-cargo-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: project.appendingPathComponent("member"), withIntermediateDirectories: true)
+        try? """
+        [workspace]
+        members = ["member"]
+
+        [workspace.dependencies]
+        tokio = { version = "1", features = ["full"] }
+        """.write(to: project.appendingPathComponent("Cargo.toml"), atomically: true, encoding: .utf8)
+        try? """
+        [package]
+        name = "member"
+        version = "0.1.0"
+
+        [dependencies]
+        tokio.workspace = true
+        serde = { version = "1.0", features = ["derive"] }
+        json = { package = "serde_json", version = "1" }
+        local-thing = { path = "../local" }
+        anyhow = "1"   # comment
+
+        [dependencies.axum]
+        version = "0.8"
+
+        [dev-dependencies]
+        insta = "1"
+        """.write(to: project.appendingPathComponent("member/Cargo.toml"), atomically: true, encoding: .utf8)
+        try? """
+        [[package]]
+        name = "serde"
+        version = "1.0.219"
+        source = "registry+https://github.com/rust-lang/crates.io-index"
+
+        [[package]]
+        name = "serde"
+        version = "1.0.100"
+        source = "registry+https://github.com/rust-lang/crates.io-index"
+
+        [[package]]
+        name = "member"
+        version = "0.1.0"
+        """.write(to: project.appendingPathComponent("Cargo.lock"), atomically: true, encoding: .utf8)
+        let deps = CargoProject.dependencies(in: project)
+        log("parsed deps: \(deps.map { "\($0.name)@\($0.lockedVersion ?? "-")" })")
+        check(Set(deps.map(\.name)) == ["anyhow", "axum", "insta", "serde", "serde_json", "tokio"], "dependency names")
+        check(deps.first { $0.name == "serde" }?.lockedVersion == "1.0.219", "highest locked version")
+        try? FileManager.default.removeItem(at: project)
+
+        // 2. Builds.
+        check(app.crates.isCargoAvailable, "cargo available")
+        app.library.scan()
+        await app.catalog.loadCached()
+        let hadAxum = app.installedCrate("axum") != nil
+        let start = Date()
+        app.crates.build(.init(crate: "axum", version: nil, pinned: false))
+        app.crates.build(.init(crate: "itoa", version: "1.0.10", pinned: true))
+        await waitBuilds()
+        log("builds took \(Int(Date().timeIntervalSince(start)))s, notices=\(app.notices.map(\.text))")
+        guard let axum = app.installedCrate("axum"), let itoa = app.library.docset(id: "rs-itoa@1.0.10") else {
+            fail("not installed: \(app.library.docsets.map(\.id))")
+        }
+        log("installed \(axum.title) \(axum.version ?? "") kind=\(axum.meta?.kind.rawValue ?? "-") | \(itoa.title) pinned=\(itoa.isPinned)")
+        check(axum.meta?.kind == .package && !axum.isPinned && itoa.isPinned, "crate metadata")
+
+        // 3. Index + search.
+        await app.search.reindex(app.library.docsets)
+        log("entries: axum=\(app.search.entryCounts[axum.id] ?? 0) itoa=\(app.search.entryCounts[itoa.id] ?? 0)")
+        app.query = "axum:Router"
+        try? await Task.sleep(for: .milliseconds(500))
+        log("axum:Router → scope=\(app.searchScope ?? "nil") top: \(app.search.hits.prefix(5).map { "\($0.name) [\($0.type)]" })")
+        check(app.searchScope == axum.id, "axum: scope token")
+        check(app.search.hits.contains { $0.name == "axum::Router" && $0.type == "Struct" }, "axum::Router indexed")
+        app.query = "route"
+        try? await Task.sleep(for: .milliseconds(500))
+        check(app.search.hits.contains { $0.name.hasSuffix("Router::route") && $0.type == "Method" }, "methods indexed")
+        check(!app.search.hits.contains { $0.name.hasSuffix("::vzip") }, "blanket impl noise excluded")
+        app.searchScope = nil
+        app.query = ""
+
+        // 4. Render.
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = app.reader.webView
+        app.open(axum)
+        try? await Task.sleep(for: .milliseconds(500))
+        while app.reader.isLoading { try? await Task.sleep(for: .milliseconds(100)) }
+        let length = (try? await app.reader.webView.evaluateJavaScript("document.body.innerText.length")) as? Int ?? -1
+        log("rendered '\(app.reader.pageTitle)' textLength=\(length)")
+        check(length > 500, "crate index page renders")
+
+        // 5. Update path: pretend the installed axum is old.
+        let metaURL = axum.folderURL.appendingPathComponent("meta.json")
+        if var json = (try? JSONSerialization.jsonObject(with: Data(contentsOf: metaURL))) as? [String: Any] {
+            json["version"] = "0.0.1"
+            try? JSONSerialization.data(withJSONObject: json).write(to: metaURL)
+        }
+        app.library.scan()
+        app.autoUpdate = true
+        await app.checkForUpdates()
+        log("update check queued: \(app.crates.jobs.map(\.request.crate))")
+        check(app.crates.job(for: "axum") != nil, "outdated crate queued for rebuild")
+        await waitBuilds()
+        log("after update: axum \(app.installedCrate("axum")?.version ?? "nil"), notices=\(app.notices.map(\.text))")
+        check(app.installedCrate("axum")?.version != "0.0.1", "crate updated")
+
+        // Cleanup
+        if let itoa = app.library.docset(id: "rs-itoa@1.0.10") { app.remove(itoa) }
+        if !hadAxum, let axum = app.installedCrate("axum") { app.remove(axum) }
+        log("PASS")
+        exit(0)
+    }
+
+    /// `DocShelf --outline-test <docsetID> [--page=<path>]`: checks "On This Page" on a real page:
+    /// which headings are listed, that clicking scrolls to them, and that tracking follows.
+    static func outlineTest(_ app: AppModel) async {
+        func log(_ s: String) { print("[outline] \(s)"); fflush(stdout) }
+        func fail(_ s: String) -> Never { log("FAIL: \(s)"); exit(1) }
+        let args = CommandLine.arguments
+        let i = args.firstIndex(of: "--outline-test")!
+        let id = args.indices.contains(i + 1) ? args[i + 1] : "rs-axum"
+        app.library.scan()
+        guard let docset = app.library.docset(id: id) else { fail("\(id) not installed") }
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1100, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = app.reader.webView
+        window.orderFrontRegardless()
+        // `--page=<path>`: a bare path argument would make AppKit treat it as a file to open.
+        if let page = args.first(where: { $0.hasPrefix("--page=") })?.dropFirst(7) {
+            app.reader.open(docsetID: id, path: String(page))
+        } else {
+            app.reader.openIndex(of: docset)
+        }
+        try? await Task.sleep(for: .milliseconds(800))
+        let loadStart = Date()
+        while app.reader.isLoading && Date().timeIntervalSince(loadStart) < 15 { try? await Task.sleep(for: .milliseconds(100)) }
+        log("load: isLoading=\(app.reader.isLoading) progress=\(app.reader.progress) url=\(app.reader.currentURL?.absoluteString ?? "nil")")
+        try? await Task.sleep(for: .milliseconds(800))
+        let items = app.reader.outline
+        let layout = (try? await app.reader.webView.evaluateJavaScript(
+            "(() => { const s = document.querySelector('body.rustdoc nav.sidebar'); const m = document.querySelector('main'); return JSON.stringify({ rustdoc: !!document.querySelector('body.rustdoc'), sidebar: s ? getComputedStyle(s).display : 'none', mainLeft: m ? Math.round(m.getBoundingClientRect().left) : -1 }) })()"
+        )) as? String ?? "?"
+        log("layout: \(layout)")
+        if layout.contains("\"rustdoc\":true") && !layout.contains("\"sidebar\":\"none\"") { fail("rustdoc sidebar still visible") }
+        log("page '\(app.reader.pageTitle)': \(items.count) headings")
+        for item in items.prefix(12) { log("   [\(item.index)] h\(item.level) \(item.text)") }
+        guard !items.isEmpty else { fail("no headings") }
+        guard items.count > 3 else { log("PASS (only \(items.count) heading(s), nothing to scroll)"); exit(0) }
+        if items.contains(where: { $0.text.contains("§") || $0.text.contains("Copy item path") }) { fail("labels contain anchors/buttons") }
+
+        for target in [items[items.count / 2], items[items.count - 2]] {
+            app.reader.scrollTo(target)
+            try? await Task.sleep(for: .milliseconds(1200))
+            let top = (try? await app.reader.webView.evaluateJavaScript(
+                "(() => { const h = [...document.querySelectorAll('[data-ds-outline]')][\(target.index)]; return h ? Math.round(h.getBoundingClientRect().top) : -9999 })()"
+            )) as? Int ?? -9999
+            let atBottom = (try? await app.reader.webView.evaluateJavaScript(
+                "(() => { const s = document.scrollingElement; return s.scrollTop + innerHeight >= s.scrollHeight - 4 })()"
+            )) as? Bool ?? false
+            log("scrollTo '\(target.text)' → heading top=\(top)px atBottom=\(atBottom), active=\(app.reader.activeHeading) (want \(target.index))")
+            if top < -5 || (top > 120 && !atBottom) { fail("did not scroll to heading") }
+            if app.reader.activeHeading != target.index { fail("active heading not tracked") }
+        }
+        log("PASS")
+        exit(0)
+    }
+
+    /// A clean temporary bookmarks/history file for each test run.
+    nonisolated static func freshUserDataFile() -> URL {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("docshelf-selftest-userdata.json")
+        try? FileManager.default.removeItem(at: url)
+        return url
+    }
+
+    /// `DocShelf --features-test`: specific versions, tabs, split view, recents and bookmarks.
+    /// Installs Bourbon (40 KB) latest + 6.0.0 and removes them afterwards.
+    static func featuresTest(_ app: AppModel) async {
+        func log(_ s: String) { print("[features] \(s)"); fflush(stdout) }
+        func fail(_ s: String) -> Never { log("FAIL: \(s)"); exit(1) }
+        func check(_ ok: Bool, _ what: String) { if !ok { fail(what) } }
+        func waitDownloads() async {
+            let start = Date()
+            while !app.downloads.activeJobs.isEmpty {
+                if app.downloads.activeJobs.contains(where: { if case .failed = $0.phase { true } else { false } }) {
+                    fail("download failed: \(app.downloads.activeJobs.map(\.phase))")
+                }
+                if Date().timeIntervalSince(start) > 300 { fail("download timed out") }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        func waitLoaded(_ tab: ReaderModel) async {
+            try? await Task.sleep(for: .milliseconds(300))
+            let start = Date()
+            while tab.isLoading && Date().timeIntervalSince(start) < 10 { try? await Task.sleep(for: .milliseconds(100)) }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+
+        app.library.scan()
+        await app.catalog.refresh()
+        guard let entry = app.catalog.entry(named: "Bourbon") else { fail("Bourbon not in catalog") }
+        log("Bourbon latest \(entry.version), other versions: \(entry.otherVersions.map(\.version))")
+        guard let old = entry.otherVersions.first(where: { $0.version == "6.0.0" }) else { fail("6.0.0 not listed") }
+        log("6.0.0 url: \(old.url)")
+
+        let hadLatest = app.installed(entry) != nil
+        app.downloads.download(entry)
+        app.downloads.download(entry.pinned(old))
+        await waitDownloads()
+        await app.search.reindex(app.library.docsets)
+
+        guard let latest = app.library.docset(id: "Bourbon"), let pinned = app.library.docset(id: "Bourbon@6.0.0") else {
+            fail("versions not both installed: \(app.library.docsets.map(\.id))")
+        }
+        log("installed: \(latest.title) \(latest.version ?? "") | \(pinned.title) pinned=\(pinned.isPinned) catalogName=\(pinned.catalogName)")
+        check(pinned.isPinned && pinned.catalogName == "Bourbon" && pinned.version == "6.0.0", "pinned metadata")
+        check(!app.library.hasUpdate(pinned, in: app.catalog), "pinned version must not offer updates")
+        check(!app.updatableEntries.contains { $0.name == "Bourbon@6.0.0" }, "pinned excluded from auto-update")
+        check(app.color(forDocsetID: pinned.id) == app.color(forDocsetID: latest.id), "pinned shares language color")
+        log("entries: latest=\(app.search.entryCounts["Bourbon"] ?? 0) pinned=\(app.search.entryCounts["Bourbon@6.0.0"] ?? 0)")
+
+        // Tabs
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = app.reader.webView
+        app.open(latest)
+        await waitLoaded(app.reader)
+        log("tab 1: '\(app.reader.pageTitle)' recents=\(app.userData.recents.map(\.title))")
+        check(app.userData.recents.first?.docsetID == "Bourbon", "recent visit recorded")
+
+        if let page = app.reader.currentPage { app.userData.toggleBookmark(page) }
+        check(app.userData.isBookmarked(app.reader.currentPage), "bookmark added")
+
+        app.open(pinned, in: .newTab)
+        await waitLoaded(app.reader)
+        log("after new tab: tabs=\(app.tabs.tabs.count) focused=\(app.reader.currentDocsetID ?? "nil") recents=\(app.userData.recents.count)")
+        check(app.tabs.tabs.count == 2 && app.reader.currentDocsetID == "Bourbon@6.0.0", "new tab opened and focused")
+
+        app.tabs.selectNext(1)
+        check(app.reader.currentDocsetID == "Bourbon", "next tab cycles")
+
+        // Link opened via ⌘-click / target=_blank.
+        if let url = app.reader.currentURL { app.reader.onOpenInNewTab?(url) }
+        check(app.tabs.tabs.count == 3, "open-in-new-tab callback")
+
+        app.tabs.toggleSplit()
+        log("split: isSplit=\(app.tabs.isSplit) primary=\(app.tabs.primary.currentDocsetID ?? "-") secondary=\(app.tabs.secondary?.currentDocsetID ?? "-")")
+        check(app.tabs.isSplit && app.tabs.focusedID == app.tabs.secondaryID, "split view opens with focus on right pane")
+        app.open(latest, in: .split)
+        await waitLoaded(app.reader)
+        check(app.tabs.isSplit, "open in split keeps split")
+        app.tabs.toggleSplit()
+        check(!app.tabs.isSplit, "split closes")
+
+        while app.tabs.tabs.count > 1 { app.tabs.close(app.reader) }
+        check(app.tabs.close(app.reader) == false && !app.reader.hasPage, "closing last tab clears it")
+        log("tabs after closing: \(app.tabs.tabs.count), hasPage=\(app.reader.hasPage)")
+
+        // Cleanup
+        app.remove(pinned)
+        if !hadLatest, let latest = app.library.docset(id: "Bourbon") { app.remove(latest) }
+        check(app.userData.bookmarks.allSatisfy { app.library.docset(id: $0.docsetID) != nil }, "bookmarks pruned with docset")
+        log("PASS")
+        exit(0)
     }
 
     /// `DocShelf --autoupdate-test`: installs a small cheatsheet, fakes an old version and
@@ -87,6 +366,9 @@ enum SelfTest {
         if let hit = app.search.hits.first { app.open(hit) }
         app.reader.setSystemDark(true)
         await capture("4-reader")
+        if app.search.hits.count > 3 { app.open(app.search.hits[3], in: .split) }
+        await capture("4b-split")
+        app.tabs.toggleSplit()
         app.query = ""
         app.searchScope = nil
         app.route = .catalog
@@ -100,6 +382,9 @@ enum SelfTest {
     static func run(_ app: AppModel) async {
         let args = CommandLine.arguments
         if args.contains("--autoupdate-test") { return await autoUpdateTest(app) }
+        if args.contains("--features-test") { return await featuresTest(app) }
+        if args.contains("--crates-test") { return await cratesTest(app) }
+        if args.contains("--outline-test") { return await outlineTest(app) }
         if let i = args.firstIndex(of: "--snapshot") {
             let dir = args.indices.contains(i + 1) ? args[i + 1] : NSTemporaryDirectory() + "docshelf-snapshots"
             return await snapshots(app, to: URL(fileURLWithPath: dir))
@@ -111,6 +396,9 @@ enum SelfTest {
         app.library.scan()
         await app.catalog.refresh()
         log("catalog: \(app.catalog.entries.count) entries, error: \(app.catalog.lastError ?? "none")")
+        let kinds = Dictionary(grouping: app.catalog.entries, by: \.kind).mapValues(\.count)
+        log("catalog kinds: official=\(kinds[.official] ?? 0) community=\(kinds[.contributed] ?? 0) cheatsheets=\(kinds[.cheatsheet] ?? 0)")
+        if CatalogEntry.Kind.feedKinds.contains(where: { (kinds[$0] ?? 0) == 0 }) { fail("a catalog section is empty") }
         guard let entry = app.catalog.entry(named: name) else { fail("\(name) not in catalog") }
         log("entry: \(entry.title) \(entry.version) kind=\(entry.kind) url=\(entry.downloadURLs.first?.absoluteString ?? "-")")
 
@@ -190,23 +478,31 @@ enum SelfTest {
             return counts.max { $0.value < $1.value }?.key ?? "?"
         }
         let theme = ThemeStore.shared.current
-        app.reader.themePages = true
+        ReaderSettings.shared.themePages = true
         try? await Task.sleep(for: .milliseconds(400))
         let themed = await pageJS("document.documentElement.classList.contains('ds-themed')") as? Bool ?? false
         let expected = theme.pageColors(systemDark: true).map { String(format: "%06X", $0.paper) } ?? "-"
         log("theme \(theme.name): ds-themed=\(themed) dominant=#\(await dominantPixel()) expected≈#\(expected)")
-        if !themed { fail("theme recolor not applied") }
-        app.reader.themePages = false
+        let colors = await pageJS("JSON.stringify([getComputedStyle(document.body).backgroundColor, getComputedStyle(document.documentElement).backgroundColor, getComputedStyle(document.body).color, matchMedia('(prefers-color-scheme: dark)').matches, document.readyState])") as? String ?? "?"
+        log("page colors [body bg, html bg, text, prefersDark, readyState]: \(colors)")
+        // Whether recolored or left alone (sites with their own dark theme), the page must end up dark.
+        let dominant = await dominantPixel()
+        let rgb = Int(dominant, radix: 16) ?? 0xFFFFFF
+        let red = Double((rgb >> 16) & 0xFF), green = Double((rgb >> 8) & 0xFF), blue = Double(rgb & 0xFF)
+        let luminance: Double = 0.299 * red + 0.587 * green + 0.114 * blue
+        log("page dominant #\(dominant) luminance=\(Int(luminance)) themed=\(themed)")
+        if luminance > 110 { fail("page is not dark in Gruvbox") }
+        ReaderSettings.shared.themePages = false
         try? await Task.sleep(for: .milliseconds(400))
         let untouched = await pageJS("document.documentElement.classList.contains('ds-themed')") as? Bool ?? true
         log("match pages off → ds-themed=\(untouched), dominant=#\(await dominantPixel())")
         if untouched { fail("theme toggle off") }
-        app.reader.themePages = true
+        ReaderSettings.shared.themePages = true
 
-        app.reader.enhancedStyling = false
+        ReaderSettings.shared.enhancedStyling = false
         try? await Task.sleep(for: .milliseconds(300))
         let originalLength = await pageJS("document.getElementById('docshelf-style').textContent.length") as? Int ?? -1
-        app.reader.enhancedStyling = true
+        ReaderSettings.shared.enhancedStyling = true
         log("original style: \(originalLength) chars (polished: \(styleLength))")
 
         app.reader.findText = "the"

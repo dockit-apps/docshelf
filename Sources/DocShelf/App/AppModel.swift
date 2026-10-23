@@ -12,8 +12,14 @@ final class AppModel {
     let catalog = CatalogService()
     let library = DocsetLibrary()
     let downloads = DownloadManager()
+    let crates = CrateBuilder()
     let search = SearchEngine()
-    let reader: ReaderModel
+    let tabs: ReaderTabs
+    /// Self-tests use a throwaway file so they don't touch your real bookmarks/history.
+    let userData = SelfTest.isRequested ? UserData(fileURL: SelfTest.freshUserDataFile()) : UserData()
+
+    /// The focused reader tab.
+    var reader: ReaderModel { tabs.current }
 
     var route: Route = .home
     var query = "" {
@@ -43,6 +49,8 @@ final class AppModel {
     var selectedHitID: SearchHit.ID?
     /// Bumped to ask the sidebar search field to take focus.
     var searchFocusRequest = 0
+    /// Mirrors the sidebar search field's focus for AppKit key handling.
+    @ObservationIgnored var isSearchFieldFocused = false
 
     /// Download newer versions of installed docsets automatically.
     var autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true {
@@ -65,14 +73,18 @@ final class AppModel {
     static let updateInterval: Duration = .seconds(6 * 60 * 60)
 
     init() {
-        reader = ReaderModel(library: library)
+        tabs = ReaderTabs(library: library)
+        crates.onBuilt = { [unowned self] request, version, bundle in
+            try installCrate(request, version: version, bundle: bundle)
+        }
+        tabs.onPageLoaded = { [weak userData] page in userData?.recordVisit(page) }
         downloads.onExtracted = { [unowned self] entry, bundle in
-            let previous = library.docset(id: entry.name)?.version
+            let previous = entry.pinnedFrom == nil ? library.docset(id: entry.name)?.version : nil
             try library.install(bundle: bundle, for: entry, icon: catalog.icon(for: entry))
             Task { await search.reindex(library.docsets) }
             if previous != nil {
                 post("Updated \(entry.title)" + (entry.version.isEmpty ? "" : " to \(entry.version)"))
-                if reader.currentDocsetID == entry.name { reader.reload() }
+                for tab in tabs.tabs where tab.currentDocsetID == entry.name { tab.reload() }
             }
         }
     }
@@ -80,6 +92,7 @@ final class AppModel {
     func start() async {
         if SelfTest.isRequested { return await SelfTest.run(self) }
         library.scan()
+        userData.prune(keeping: Set(library.docsets.map(\.id)))
         async let index: Void = search.reindex(library.docsets)
         await catalog.loadCached()
         await checkForUpdates()
@@ -103,6 +116,44 @@ final class AppModel {
         for entry in updatableEntries where downloads.job(for: entry) == nil {
             downloads.download(entry)
         }
+        await updateCrates()
+    }
+
+    // MARK: Rust crates
+
+    func installedCrate(_ crate: String) -> Docset? { library.docset(id: CrateDocset.docsetName(for: crate)) }
+
+    /// Rebuilds tracked (non-pinned) crate docs when crates.io has a newer version.
+    private func updateCrates() async {
+        let tracked = library.docsets.filter { $0.meta?.kind == .package && !$0.isPinned }
+        for docset in tracked {
+            guard let crate = CrateDocset.crateName(fromDocsetName: docset.catalogName),
+                  crates.job(for: crate) == nil,
+                  let latest = try? await CratesIO.info(crate).latest,
+                  latest != docset.version else { continue }
+            crates.build(.init(crate: crate, version: latest, pinned: false))
+        }
+    }
+
+    private func installCrate(_ request: CrateBuilder.Request, version: String, bundle: URL) throws {
+        let base = CrateDocset.docsetName(for: request.crate)
+        let rust = catalog.entry(named: "Rust")
+        let entry = CatalogEntry(
+            name: request.pinned ? "\(base)@\(version)" : base,
+            title: request.crate, version: version, revision: "0", kind: .package,
+            iconBase64: rust?.iconBase64, size: nil,
+            keywords: Array(Set([request.crate, request.crate.replacingOccurrences(of: "-", with: "_")])),
+            urls: [], pinnedFrom: request.pinned ? base : nil
+        )
+        let previous = request.pinned ? nil : library.docset(id: base)?.version
+        try library.install(bundle: bundle, for: entry, icon: rust.flatMap(catalog.icon(for:)))
+        Task { await search.reindex(library.docsets) }
+        if let previous, previous != version {
+            post("Updated \(request.crate) to \(version)")
+            for tab in tabs.tabs where tab.currentDocsetID == entry.name { tab.reload() }
+        } else {
+            post("Built docs for \(request.crate) \(version)")
+        }
     }
 
     func post(_ text: String) {
@@ -116,14 +167,45 @@ final class AppModel {
 
     // MARK: Navigation
 
-    func open(_ hit: SearchHit) {
-        reader.open(docsetID: hit.docsetID, path: hit.path)
+    enum OpenTarget { case current, newTab, split }
+
+    func open(_ hit: SearchHit, in target: OpenTarget = .current) {
+        guard let url = DocsetSchemeHandler.url(docsetID: hit.docsetID, path: hit.path) else { return }
+        open(url, in: target)
+    }
+
+    func open(_ page: PageRef, in target: OpenTarget = .current) {
+        guard let url = DocsetSchemeHandler.url(docsetID: page.docsetID, path: page.path) else { return }
+        open(url, in: target)
+    }
+
+    func open(_ docset: Docset, in target: OpenTarget = .current) {
+        guard let url = DocsetSchemeHandler.url(docsetID: docset.id, path: docset.indexPagePath ?? "index.html") else { return }
+        open(url, in: target)
+    }
+
+    func open(_ url: URL, in target: OpenTarget) {
+        switch target {
+        case .current: reader.load(url)
+        case .newTab: tabs.openInNewTab(url)
+        case .split: tabs.openInSplit(url)
+        }
         route = .reader
     }
 
-    func open(_ docset: Docset) {
-        reader.openIndex(of: docset)
+    func newTab() {
+        tabs.newTab()
         route = .reader
+        focusSearch()
+    }
+
+    /// ⌘W: closes the focused tab in the reader, otherwise the window.
+    func closeTabOrWindow() {
+        guard route == .reader else {
+            NSApp.keyWindow?.performClose(nil)
+            return
+        }
+        if !tabs.close(reader) { route = .home }
     }
 
     func focusSearch() { searchFocusRequest += 1 }
@@ -157,18 +239,20 @@ final class AppModel {
     }
 
     var updatableEntries: [CatalogEntry] {
-        library.docsets.compactMap { catalog.entry(named: $0.id) }.filter(hasUpdate)
+        library.docsets.filter { !$0.isPinned }.compactMap { catalog.entry(named: $0.id) }.filter(hasUpdate)
     }
 
     func remove(_ docset: Docset) {
-        if reader.currentDocsetID == docset.id { route = .home }
+        for tab in tabs.tabs where tab.currentDocsetID == docset.id { tabs.close(tab) }
+        if !reader.hasPage && route == .reader { route = .home }
         if searchScope == docset.id { searchScope = nil }
         library.remove(docset)
+        userData.prune(keeping: Set(library.docsets.map(\.id)))
         Task { await search.reindex(library.docsets) }
     }
 
     func icon(for docset: Docset) -> NSImage? {
-        docset.icon ?? catalog.entry(named: docset.id).flatMap(catalog.icon(for:))
+        docset.icon ?? catalog.entry(named: docset.catalogName).flatMap(catalog.icon(for:))
     }
 
     func icon(forDocsetID id: String) -> NSImage? {

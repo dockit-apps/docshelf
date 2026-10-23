@@ -3,35 +3,41 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppModel.self) private var app
 
-    private static let suggestedNames = [
-        "Python", "JavaScript", "TypeScript", "Swift", "Rust", "Go", "React",
-        "NodeJS", "HTML", "CSS", "Bash", "Docker", "PostgreSQL", "Git",
-    ]
-
-    private var suggestions: [CatalogEntry] {
-        Self.suggestedNames.compactMap(app.catalog.entry(named:)).filter { app.installed($0) == nil }
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
                 hero
+
+                if !app.userData.recents.isEmpty {
+                    section("Continue Reading", trailing: AnyView(
+                        Button("Clear") { app.userData.clearRecents() }
+                            .buttonStyle(.plain)
+                            .font(.app(.callout))
+                            .foregroundStyle(.secondary)
+                    )) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
+                            ForEach(app.userData.recents.prefix(6)) { page in
+                                PageCard(page: page, systemImage: "clock")
+                            }
+                        }
+                    }
+                }
+
+                if !app.userData.bookmarks.isEmpty {
+                    section("Bookmarks") {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
+                            ForEach(app.userData.bookmarks) { page in
+                                PageCard(page: page, systemImage: "bookmark.fill")
+                            }
+                        }
+                    }
+                }
 
                 if !app.library.docsets.isEmpty {
                     section("Your Library") {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)], spacing: 14) {
                             ForEach(app.library.docsets) { docset in
                                 LibraryTile(docset: docset)
-                            }
-                        }
-                    }
-                }
-
-                if !suggestions.isEmpty {
-                    section(app.library.docsets.isEmpty ? "Popular docsets to get started" : "Popular docsets") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 14)], spacing: 14) {
-                            ForEach(suggestions.prefix(8)) { entry in
-                                CatalogCard(entry: entry)
                             }
                         }
                     }
@@ -100,9 +106,13 @@ struct HomeView: View {
         .padding(.top, 8)
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func section<Content: View>(_ title: String, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.app(.title2).weight(.semibold))
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.app(.title2).weight(.semibold))
+                Spacer()
+                if let trailing { trailing }
+            }
             content()
         }
     }
@@ -144,11 +154,59 @@ private struct LibraryTile: View {
             .contentShape(.rect(cornerRadius: 20))
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
-        .scaleEffect(hovering ? 1.03 : 1)
+        .cardSurface(cornerRadius: 20, hovering: hovering)
         .shadow(color: .black.opacity(hovering ? 0.12 : 0), radius: 14, y: 6)
         .animation(.snappy(duration: 0.2), value: hovering)
         .onHover { hovering = $0 }
         .contextMenu { DocsetContextMenu(docset: docset) }
+    }
+}
+
+/// A recently viewed or bookmarked page.
+private struct PageCard: View {
+    @Environment(AppModel.self) private var app
+    let page: PageRef
+    let systemImage: String
+    @ViewState private var hovering = false
+
+    var body: some View {
+        let docset = app.library.docset(id: page.docsetID)
+        Button { app.open(page) } label: {
+            HStack(spacing: 12) {
+                DocsetIconView(image: app.icon(forDocsetID: page.docsetID), size: 32)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(page.title)
+                        .font(.app(.callout).weight(.semibold))
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Image(systemName: systemImage)
+                        Text(docset?.title ?? page.docsetID)
+                            .foregroundStyle(app.color(forDocsetID: page.docsetID))
+                        Text("·")
+                        Text(page.date, format: .relative(presentation: .named))
+                    }
+                    .font(.app(.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .contentShape(.rect(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .cardSurface(cornerRadius: 16, hovering: hovering)
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.15), value: hovering)
+        .contextMenu {
+            Button("Open in New Tab") { app.open(page, in: .newTab) }
+            Button("Open in Split View") { app.open(page, in: .split) }
+            Divider()
+            if app.userData.isBookmarked(page) {
+                Button("Remove Bookmark") { app.userData.toggleBookmark(page) }
+            } else {
+                Button("Bookmark") { app.userData.toggleBookmark(page) }
+            }
+        }
     }
 }

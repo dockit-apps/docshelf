@@ -19,11 +19,13 @@ struct CatalogView: View {
             VStack(alignment: .leading, spacing: 22) {
                 header
 
-                if !updates.isEmpty && text.isEmpty {
+                if !updates.isEmpty && text.isEmpty && filter != .package {
                     UpdatesBanner(entries: updates)
                 }
 
-                if app.catalog.entries.isEmpty {
+                if filter == .package {
+                    CratesPane(query: text)
+                } else if app.catalog.entries.isEmpty {
                     emptyState
                 } else if entries.isEmpty {
                     ContentUnavailableView.search(text: text)
@@ -42,7 +44,8 @@ struct CatalogView: View {
             .frame(maxWidth: .infinity)
         }
         .background(AmbientBackground())
-        .searchable(text: $text, placement: .toolbar, prompt: "Filter \(app.catalog.entries.count) docsets")
+        .searchable(text: $text, placement: .toolbar,
+                    prompt: filter == .package ? "Search crates.io" : "Filter \(app.catalog.entries.count) docsets")
         .navigationTitle("Get Docsets")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -71,12 +74,10 @@ struct CatalogView: View {
                 }
                 Spacer()
             }
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    FilterPill(title: "All", isOn: filter == nil) { filter = nil }
-                    ForEach(CatalogEntry.Kind.allCases, id: \.self) { kind in
-                        FilterPill(title: kind.label, isOn: filter == kind) { filter = kind }
-                    }
+            HStack(spacing: 8) {
+                FilterPill(title: "All", isOn: filter == nil) { filter = nil }
+                ForEach(CatalogEntry.Kind.allCases, id: \.self) { kind in
+                    FilterPill(title: kind.label, isOn: filter == kind) { filter = kind }
                 }
             }
         }
@@ -114,27 +115,25 @@ private struct FilterPill: View {
     let isOn: Bool
     let action: () -> Void
 
+    @ViewState private var hovering = false
+
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.app(.callout).weight(isOn ? .semibold : .regular))
-                .padding(.horizontal, 6)
+                .font(.app(.callout).weight(isOn ? .bold : .regular))
+                .foregroundStyle(isOn ? Color(hex: 0x1D2021) : .primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                // Selected: filled Gruvbox cream. Others: dark with a subtle border.
+                .background(Capsule().fill(Color(hex: isOn ? 0xEBDBB2 : (hovering ? 0x3C3836 : 0x282828))))
+                .overlay(Capsule().strokeBorder(Color(hex: isOn ? 0xEBDBB2 : 0x504945), lineWidth: 1))
+                .contentShape(Capsule())
         }
-        .buttonStyle(isOn ? AnyPrimitiveButtonStyle(.glassProminent) : AnyPrimitiveButtonStyle(.glass))
-        .tint(ThemeColors.button)
-        .animation(.snappy, value: isOn)
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.18), value: isOn)
+        .animation(.snappy(duration: 0.12), value: hovering)
     }
-}
-
-/// Type-erased wrapper so one view can switch between glass button styles.
-struct AnyPrimitiveButtonStyle: PrimitiveButtonStyle {
-    private let make: (Configuration) -> AnyView
-
-    init<S: PrimitiveButtonStyle>(_ style: S) {
-        make = { AnyView(style.makeBody(configuration: $0)) }
-    }
-
-    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 private struct UpdatesBanner: View {
@@ -193,11 +192,13 @@ struct CatalogCard: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 4)
+            if !entry.otherVersions.isEmpty {
+                VersionMenu(entry: entry)
+            }
             DocsetActionButton(entry: entry)
         }
         .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
-        .scaleEffect(hovering ? 1.015 : 1)
+        .cardSurface(cornerRadius: 18, hovering: hovering)
         .animation(.snappy(duration: 0.18), value: hovering)
         .onHover { hovering = $0 }
         .contextMenu {
@@ -244,5 +245,38 @@ struct DocsetActionButton: View {
             }
             .neutralButton(prominent: true)
         }
+    }
+}
+
+/// Installs a specific older version next to the latest (e.g. Python 3.12 for an older project).
+struct VersionMenu: View {
+    @Environment(AppModel.self) private var app
+    let entry: CatalogEntry
+
+    var body: some View {
+        Menu {
+            Section("Install a specific version") {
+                ForEach(entry.otherVersions.prefix(60)) { ref in
+                    let pinned = entry.pinned(ref)
+                    if let docset = app.library.docset(id: pinned.name) {
+                        Button { app.open(docset) } label: {
+                            Label("\(ref.version) — installed", systemImage: "checkmark")
+                        }
+                    } else if app.downloads.job(for: pinned) != nil {
+                        Text("\(ref.version) — downloading…")
+                    } else {
+                        Button(ref.version) { app.downloads.download(pinned) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.app(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("\(entry.otherVersions.count) other versions")
     }
 }
