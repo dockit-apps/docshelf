@@ -2,30 +2,12 @@ import Foundation
 
 /// CSS + script injected into every doc page (in an isolated content world, so it runs even
 /// when a docset disables page JavaScript). It refines the docset's own design rather than
-/// replacing it: typography, code blocks, smooth anchor jumps, an outline feed and dark pages.
+/// replacing it: typography, code blocks, smooth anchor jumps and an outline feed. Colors stay original.
 enum ReaderStyle {
     struct Options: Codable {
         var enhanced: Bool
         /// Hide rustdoc's left sidebar (DocShelf has its own search and outline).
         var hideRustdocSidebar: Bool
-        /// Recolors light pages to the theme; nil leaves them untouched.
-        var map: PageMap?
-    }
-
-    /// Maps page white → `paper` and page black → `ink` per channel (sRGB, 0…1).
-    /// `inverted` (dark themes) adds a 180° hue turn so colors keep their hue.
-    struct PageMap: Codable {
-        var paper: [Double]
-        var ink: [Double]
-        var inverted: Bool
-
-        init(paper: UInt32, ink: UInt32) {
-            func rgb(_ hex: UInt32) -> [Double] { [16, 8, 0].map { Double((hex >> UInt32($0)) & 0xFF) / 255 } }
-            self.paper = rgb(paper)
-            self.ink = rgb(ink)
-            func luminance(_ c: [Double]) -> Double { 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] }
-            inverted = luminance(self.paper) < luminance(self.ink)
-        }
     }
 
     /// Gentle refinements that keep each docset's own fonts, colors and layout.
@@ -61,6 +43,17 @@ enum ReaderStyle {
     h1, h2, h3, h4, h5, h6 { scroll-margin-top: 24px; }
     """
 
+    /// Always on for rustdoc pages: Kapeli's Rust docset forces `body { background: white !important }`,
+    /// which breaks rustdoc's own dark theme (light text on white). Restore rustdoc's background.
+    static let rustdocBackgroundFixCSS = """
+    body.rustdoc { background-color: var(--main-background-color) !important; }
+    """
+
+    /// Same Kapeli override in mdBook pages (e.g. The Rust Book): restore mdBook's own `--bg`.
+    static let mdbookBackgroundFixCSS = """
+    html body { background-color: var(--bg) !important; }
+    """
+
     /// Rustdoc pages only (`body.rustdoc`): drop the left sidebar and its resize handle.
     static let rustdocNoSidebarCSS = """
     body.rustdoc nav.sidebar, body.rustdoc .sidebar-resizer { display: none !important; }
@@ -79,18 +72,12 @@ enum ReaderStyle {
     }
     """
 
-    /// Theme recoloring via SVG color-matrix filters (built by the script); media is mapped
-    /// back through the inverse filter so screenshots and diagrams keep their real colors.
-    static let themedCSS = """
-    html.ds-themed { filter: url(#ds-page); background: #fff !important; }
-    html.ds-themed img, html.ds-themed video, html.ds-themed picture, html.ds-themed canvas,
-    html.ds-themed iframe, html.ds-themed embed, html.ds-themed object {
-      filter: url(#ds-media);
-    }
-    """
-
     static func script(options: Options) -> String {
-        let css: [String: String] = ["enhanced": enhancedCSS, "flash": flashCSS, "themed": themedCSS, "rustdoc": rustdocNoSidebarCSS]
+        let css: [String: String] = [
+            "enhanced": enhancedCSS, "flash": flashCSS,
+            "rustdoc": rustdocNoSidebarCSS, "rustdocFix": rustdocBackgroundFixCSS,
+            "mdbookFix": mdbookBackgroundFixCSS,
+        ]
         let cssJSON = (try? JSONSerialization.data(withJSONObject: css)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let optionsJSON = (try? JSONEncoder().encode(options)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return """
@@ -122,31 +109,11 @@ enum ReaderStyle {
             return fallback === null ? true : fallback > 140;
           }
 
-          function filters(map) {
-            const fmt = (n) => (Math.round(n * 10000) / 10000).toString();
-            const rows = (k, b) => [0, 1, 2].map((i) =>
-              [0, 1, 2].map((j) => (i === j ? fmt(k[i]) : '0')).join(' ') + ' 0 ' + fmt(b[i])
-            ).join('  ') + '  0 0 0 1 0';
-            const k = [0, 1, 2].map((i) => {
-              const d = map.paper[i] - map.ink[i];
-              return Math.abs(d) < 0.001 ? 0.001 : d;
-            });
-            const forward = rows(k, map.ink);
-            const inverse = rows(k.map((x) => 1 / x), map.ink.map((b, i) => -b / k[i]));
-            const hue = map.inverted ? '<feColorMatrix type="hueRotate" values="180"/>' : '';
-            return '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true">' +
-              '<filter id="ds-page" color-interpolation-filters="sRGB">' + hue +
-              '<feColorMatrix type="matrix" values="' + forward + '"/></filter>' +
-              '<filter id="ds-media" color-interpolation-filters="sRGB">' +
-              '<feColorMatrix type="matrix" values="' + inverse + '"/>' + hue + '</filter></svg>';
-          }
-
+          // Docs always keep their original colors; this only layers typography and small fixes on top.
           function apply(next) {
-            // Swift omits nil keys, so a missing map means "off".
             if (next) {
               opts.enhanced = !!next.enhanced;
               opts.hideRustdocSidebar = !!next.hideRustdocSidebar;
-              opts.map = next.map || null;
             }
             const root = document.documentElement;
             let style = document.getElementById('docshelf-style');
@@ -155,24 +122,13 @@ enum ReaderStyle {
               style.id = 'docshelf-style';
               (document.head || root).appendChild(style);
             }
-            root.classList.remove('ds-themed');
-            const themed = !!opts.map && pageIsLight();
-            let holder = document.getElementById('docshelf-filters');
-            if (themed) {
-              if (!holder) {
-                holder = document.createElement('div');
-                holder.id = 'docshelf-filters';
-                holder.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
-                (document.body || root).appendChild(holder);
-              }
-              holder.innerHTML = filters(opts.map);
-            } else if (holder) {
-              holder.remove();
-            }
-            style.textContent = CSS.flash + (opts.enhanced ? CSS.enhanced : '') + (themed ? CSS.themed : '')
-              + (opts.hideRustdocSidebar ? CSS.rustdoc : '');
-            root.classList.toggle('ds-themed', themed);
-            post({ type: 'theme', themed: themed, dark: !pageIsLight() });
+            const isRustdoc = !!document.querySelector('body.rustdoc, meta[name="rustdoc-vars"]');
+            const isMdbook = !isRustdoc && !!document.querySelector('#mdbook-menu-bar, #menu-bar, .menu-bar')
+              && getComputedStyle(root).getPropertyValue('--bg').trim() !== '';
+            style.textContent = CSS.flash + (opts.enhanced ? CSS.enhanced : '')
+              + (opts.hideRustdocSidebar ? CSS.rustdoc : '')
+              + (isRustdoc ? CSS.rustdocFix : '') + (isMdbook ? CSS.mdbookFix : '');
+            post({ type: 'theme', dark: !pageIsLight() });
           }
 
           let headings = [];
@@ -287,7 +243,7 @@ enum ReaderStyle {
           if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
           else ready();
           addEventListener('hashchange', flashTarget);
-          // Stylesheets may still be loading at DOMContentLoaded; re-check colors once they are.
+          // Stylesheets and rustdoc's theme script may still be loading at DOMContentLoaded.
           addEventListener('load', () => apply());
           addEventListener('mousedown', () => post({ type: 'focus' }), true);
           let frame = 0;

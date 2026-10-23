@@ -123,16 +123,8 @@ final class ReaderModel: NSObject, Identifiable {
 
     // MARK: Styling
 
-    private var pageColors: (paper: UInt32, ink: UInt32)? {
-        settings.themePages ? ThemeStore.shared.current.pageColors : nil
-    }
-
     private var styleOptions: ReaderStyle.Options {
-        .init(
-            enhanced: settings.enhancedStyling,
-            hideRustdocSidebar: !settings.showRustdocSidebar,
-            map: pageColors.map { ReaderStyle.PageMap(paper: $0.paper, ink: $0.ink) }
-        )
+        .init(enhanced: settings.enhancedStyling, hideRustdocSidebar: !settings.showRustdocSidebar)
     }
 
     /// (Re)installs the page script so the next page load picks up the current options.
@@ -238,13 +230,9 @@ final class ReaderModel: NSObject, Identifiable {
         case "focus":
             onFocus?()
         case "theme":
-            let themed = message["themed"] as? Bool ?? false
+            // Overscroll area matches the page's own (original) background.
             let dark = message["dark"] as? Bool ?? false
-            if themed, let paper = pageColors?.paper {
-                webView.underPageBackgroundColor = NSColor(hex: paper)
-            } else {
-                webView.underPageBackgroundColor = dark ? NSColor(white: 0.12, alpha: 1) : .white
-            }
+            webView.underPageBackgroundColor = dark ? NSColor(white: 0.12, alpha: 1) : .white
         default:
             break
         }

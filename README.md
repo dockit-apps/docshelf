@@ -18,8 +18,10 @@ Requires macOS 26+. Only the Command Line Tools are needed. Full Xcode is not
 
 ## Look
 
-The app uses the Gruvbox Dark Hard theme (`UI/Theme.swift`) and the CaskaydiaCove Nerd Font Mono font (`UI/AppFont.swift`)
-throughout. Light doc pages are recolored to Gruvbox. You can turn that off with Reading Options → Match Pages to Theme.
+Nine color themes (`UI/Theme.swift`): Shelf (default), Gruvbox Dark Hard, Gruvbox Light, Catppuccin Mocha and Latte,
+Tokyo Night, Nord, Rosé Pine and Everforest. Switch in Settings (`⌘,`) or View → Theme. The app font is
+CaskaydiaCove Nerd Font Mono (`UI/AppFont.swift`). Docs always keep their original colors. The only fix is for
+Kapeli's Rust docset, which forces a white background that breaks rustdoc's and mdBook's dark themes.
 
 ## Updates
 

@@ -297,9 +297,6 @@ private struct ReadingMenu: View {
             Toggle(isOn: $settings.showRustdocSidebar) {
                 Label("Show Rustdoc Sidebar", systemImage: "sidebar.left")
             }
-            Toggle(isOn: $settings.themePages) {
-                Label("Match Pages to Theme", systemImage: "paintpalette")
-            }
 
             Divider()
 

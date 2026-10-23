@@ -10,7 +10,7 @@ struct SettingsView: View {
         let store = ThemeStore.shared
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                section("Theme", detail: "Colors for the whole app. Doc pages follow along when Match pages to theme is on.") {
+                section("Theme", detail: "Colors for the app. Docs always keep their original colors.") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)], spacing: 14) {
                         ForEach(Theme.all) { theme in
                             ThemeCard(theme: theme, isSelected: store.current == theme) {
@@ -21,11 +21,6 @@ struct SettingsView: View {
                 }
 
                 section("Reading", detail: nil) {
-                    SettingToggle(
-                        title: "Match pages to theme",
-                        detail: "Recolors light docs into the theme's colors. Images keep their real colors, and docs with their own dark mode are left alone.",
-                        isOn: $settings.themePages
-                    )
                     SettingToggle(
                         title: "Polished styling",
                         detail: "Smoother type, the app font for code and rounded code blocks, without changing each docset's own design.",

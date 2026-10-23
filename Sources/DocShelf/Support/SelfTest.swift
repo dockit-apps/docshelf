@@ -167,6 +167,14 @@ enum SelfTest {
             "(() => { const s = document.querySelector('body.rustdoc nav.sidebar'); const m = document.querySelector('main'); return JSON.stringify({ rustdoc: !!document.querySelector('body.rustdoc'), sidebar: s ? getComputedStyle(s).display : 'none', mainLeft: m ? Math.round(m.getBoundingClientRect().left) : -1 }) })()"
         )) as? String ?? "?"
         log("layout: \(layout)")
+        let state = (try? await app.reader.webView.evaluateJavaScript(
+            "JSON.stringify({ htmlClass: document.documentElement.className, dataTheme: document.documentElement.getAttribute('data-theme'), bodyBg: getComputedStyle(document.body).backgroundColor, bodyColor: getComputedStyle(document.body).color, htmlFilter: getComputedStyle(document.documentElement).filter, keyword: (() => { const k = document.querySelector('.hljs-keyword, .kw'); return k ? getComputedStyle(k).color : null })(), codeBg: (() => { const c = document.querySelector('pre code.hljs, pre.rust, .hljs'); return c ? getComputedStyle(c).backgroundColor : null })(), filterSvg: !!document.getElementById('ds-page'), themeLinks: [...document.querySelectorAll('link[rel=stylesheet]')].map(l => l.href.split('/').pop() + (l.disabled ? ':off' : '')).join(',') })"
+        )) as? String ?? "?"
+        log("page state: \(state)")
+        let vars = (try? await app.reader.webView.evaluateJavaScript(
+            "(() => { const r = getComputedStyle(document.documentElement), b = getComputedStyle(document.body); const rules = []; for (const sheet of document.styleSheets) { try { for (const rule of sheet.cssRules) { if (rule.selectorText && /(^|,)\\s*(body|html|:root)\\b/.test(rule.selectorText) && /background/.test(rule.cssText)) rules.push((sheet.href || 'inline').split('/').pop() + ' :: ' + rule.cssText.slice(0, 140)); } } catch (e) { rules.push('unreadable ' + sheet.href); } } return JSON.stringify({ rootMainBg: r.getPropertyValue('--main-background-color'), bodyMainBg: b.getPropertyValue('--main-background-color'), rules }) })()"
+        )) as? String ?? "?"
+        log("vars: \(vars)")
         if layout.contains("\"rustdoc\":true") && !layout.contains("\"sidebar\":\"none\"") { fail("rustdoc sidebar still visible") }
         log("page '\(app.reader.pageTitle)': \(items.count) headings")
         for item in items.prefix(12) { log("   [\(item.index)] h\(item.level) \(item.text)") }
@@ -191,8 +199,8 @@ enum SelfTest {
         exit(0)
     }
 
-    /// `DocShelf --themes-test`: switches through every theme on a light doc page (Java) and checks
-    /// the page is recolored to that theme's paper color and the app appearance follows.
+    /// `DocShelf --themes-test`: switches through every theme and checks the app's light/dark
+    /// appearance follows while the doc page (Java) keeps its original colors.
     static func themesTest(_ app: AppModel) async {
         func log(_ s: String) { print("[themes] \(s)"); fflush(stdout) }
         func fail(_ s: String) -> Never { log("FAIL: \(s)"); exit(1) }
@@ -201,14 +209,14 @@ enum SelfTest {
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = app.reader.webView
         window.orderFrontRegardless()
-        ReaderSettings.shared.themePages = true
         app.open(java)
         try? await Task.sleep(for: .milliseconds(800))
         while app.reader.isLoading { try? await Task.sleep(for: .milliseconds(100)) }
         let saved = ThemeStore.shared.current
+        var first: UInt32?
         for theme in Theme.all {
             ThemeStore.shared.current = theme
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .milliseconds(600))
             let image: NSImage? = await withCheckedContinuation { cont in
                 app.reader.webView.takeSnapshot(with: nil) { image, _ in cont.resume(returning: image) }
             }
@@ -222,11 +230,10 @@ enum SelfTest {
                 }
             }
             let dominant = counts.max { $0.value < $1.value }?.key ?? 0
-            func channels(_ v: UInt32) -> [Int] { [Int(v >> 16 & 0xFF), Int(v >> 8 & 0xFF), Int(v & 0xFF)] }
-            let distance = zip(channels(dominant), channels(theme.paper)).map { abs($0 - $1) }.max() ?? 255
+            if first == nil { first = dominant }
             let appearance = NSApp.appearance?.name.rawValue ?? "nil"
-            log("\(theme.name.padding(toLength: 18, withPad: " ", startingAt: 0)) page #\(String(format: "%06X", dominant)) paper #\(String(format: "%06X", theme.paper)) Δ\(distance) appearance=\(appearance)")
-            if distance > 24 { fail("\(theme.name): page not recolored to paper") }
+            log("\(theme.name.padding(toLength: 18, withPad: " ", startingAt: 0)) page #\(String(format: "%06X", dominant)) appearance=\(appearance)")
+            if dominant != first { fail("\(theme.name): page colors changed") }
             if (appearance == NSAppearance.Name.darkAqua.rawValue) != theme.isDark { fail("\(theme.name): wrong appearance") }
         }
         ThemeStore.shared.current = saved
@@ -540,27 +547,18 @@ enum SelfTest {
             }
             return counts.max { $0.value < $1.value }?.key ?? "?"
         }
-        let theme = ThemeStore.shared.current
-        ReaderSettings.shared.themePages = true
-        try? await Task.sleep(for: .milliseconds(400))
-        let themed = await pageJS("document.documentElement.classList.contains('ds-themed')") as? Bool ?? false
-        let expected = String(format: "%06X", theme.pageColors.paper)
-        log("theme \(theme.name): ds-themed=\(themed) dominant=#\(await dominantPixel()) expected≈#\(expected)")
-        let colors = await pageJS("JSON.stringify([getComputedStyle(document.body).backgroundColor, getComputedStyle(document.documentElement).backgroundColor, getComputedStyle(document.body).color, matchMedia('(prefers-color-scheme: dark)').matches, document.readyState])") as? String ?? "?"
-        log("page colors [body bg, html bg, text, prefersDark, readyState]: \(colors)")
-        // Whether recolored or left alone (sites with their own dark theme), the page must end up dark.
-        let dominant = await dominantPixel()
-        let rgb = Int(dominant, radix: 16) ?? 0xFFFFFF
-        let red = Double((rgb >> 16) & 0xFF), green = Double((rgb >> 8) & 0xFF), blue = Double(rgb & 0xFF)
-        let luminance: Double = 0.299 * red + 0.587 * green + 0.114 * blue
-        log("page dominant #\(dominant) luminance=\(Int(luminance)) themed=\(themed)")
-        if luminance > 110 { fail("page is not dark in Gruvbox") }
-        ReaderSettings.shared.themePages = false
-        try? await Task.sleep(for: .milliseconds(400))
-        let untouched = await pageJS("document.documentElement.classList.contains('ds-themed')") as? Bool ?? true
-        log("match pages off → ds-themed=\(untouched), dominant=#\(await dominantPixel())")
-        if untouched { fail("theme toggle off") }
-        ReaderSettings.shared.themePages = true
+        // Docs keep their original colors: switching the app theme must not change the page.
+        let savedTheme = ThemeStore.shared.current
+        ThemeStore.shared.current = .shelf
+        try? await Task.sleep(for: .milliseconds(500))
+        let before = await dominantPixel()
+        ThemeStore.shared.current = .gruvboxDarkHard
+        try? await Task.sleep(for: .milliseconds(500))
+        let after = await dominantPixel()
+        ThemeStore.shared.current = savedTheme
+        let leftovers = await pageJS("!!document.getElementById('docshelf-filters') || document.documentElement.classList.contains('ds-themed')") as? Bool ?? true
+        log("original colors: page #\(before) under Shelf, #\(after) under Gruvbox, recolor leftovers=\(leftovers)")
+        if before != after || leftovers { fail("page colors changed with the app theme") }
 
         ReaderSettings.shared.enhancedStyling = false
         try? await Task.sleep(for: .milliseconds(300))

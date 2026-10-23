@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 /// A complete color theme: every surface, text, accent and palette color the app draws with.
-/// Doc pages are recolored to `paper` / `text` when "Match Pages to Theme" is on.
+/// Doc pages are never recolored; they keep their original colors.
 struct Theme: Identifiable, Equatable {
     struct Palette: Equatable {
         let red, orange, yellow, green, aqua, blue, purple, gray: UInt32
@@ -25,7 +25,7 @@ struct Theme: Identifiable, Equatable {
     let text: UInt32
     let muted: UInt32
     let accent: UInt32
-    /// Background that doc pages are recolored to.
+    /// Background of an empty reader tab.
     let paper: UInt32
     let palette: Palette
 
@@ -61,9 +61,6 @@ struct Theme: Identifiable, Equatable {
             Color(hex: mix(deep, palette.aqua, amount * 0.7)), Color(hex: mix(base, accent, amount * 0.5)), Color(hex: deep),
         ]
     }
-
-    /// How doc pages are recolored: page white → `paper`, page black → `text`.
-    var pageColors: (paper: UInt32, ink: UInt32) { (paper, text) }
 }
 
 /// Semantic colors used for entry-type badges; themes map them onto their palette.
