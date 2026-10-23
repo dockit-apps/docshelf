@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 576" width="576" height="576">
+  <title>Docshelf</title>
+  <rect width="576" height="576" rx="128" fill="#2B2B2B"/>
+  <g fill="#E4E5D8" transform="translate(64 64)">
+    <rect x="64" y="64" width="64" height="256"/>
+    <rect x="192" y="0" width="64" height="320"/>
+    <rect x="320" y="128" width="64" height="192"/>
+    <rect x="0" y="384" width="448" height="64"/>
+  </g>
+</svg>
