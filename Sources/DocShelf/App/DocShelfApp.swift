@@ -1,0 +1,74 @@
+import SwiftUI
+
+@main
+struct DocShelfApp: App {
+    @ViewState private var app = AppModel()
+
+    init() {
+        // Lets `swift run` behave like a normal app (dock icon, key window).
+        NSApplication.shared.setActivationPolicy(.regular)
+        // The app is always Gruvbox Dark Hard, so AppKit chrome (menus, scroll views) stays dark too.
+        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environment(app)
+                .frame(minWidth: 960, minHeight: 620)
+                .task { await app.start() }
+        }
+        .defaultSize(width: 1320, height: 860)
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Toggle("Automatically Update Docsets", isOn: Binding(
+                    get: { app.autoUpdate },
+                    set: { app.autoUpdate = $0 }
+                ))
+                Button("Check for Docset Updates") { Task { await app.checkForUpdates(force: true) } }
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .textEditing) {
+                Button("Search Documentation") { app.focusSearch() }
+                    .keyboardShortcut("k")
+                Divider()
+                Button("Find in Page") { app.reader.showFind() }
+                    .keyboardShortcut("f")
+                    .disabled(app.route != .reader)
+                Button("Find Next") { app.reader.find() }
+                    .keyboardShortcut("g")
+                    .disabled(app.route != .reader || app.reader.findText.isEmpty)
+                Button("Find Previous") { app.reader.find(backwards: true) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                    .disabled(app.route != .reader || app.reader.findText.isEmpty)
+                Divider()
+                Button(app.reader.showOutline ? "Hide Page Outline" : "Show Page Outline") { app.reader.showOutline.toggle() }
+                    .keyboardShortcut("o", modifiers: [.command, .option])
+                    .disabled(app.route != .reader)
+            }
+            CommandMenu("Navigate") {
+                Button("Back") { app.reader.goBack() }
+                    .keyboardShortcut("[")
+                    .disabled(!app.reader.canGoBack)
+                Button("Forward") { app.reader.goForward() }
+                    .keyboardShortcut("]")
+                    .disabled(!app.reader.canGoForward)
+                Divider()
+                Button("Library") { app.route = .home }
+                    .keyboardShortcut("1")
+                Button("Get Docsets") { app.route = .catalog }
+                    .keyboardShortcut("2")
+            }
+            CommandGroup(after: .toolbar) {
+                Button("Zoom In") { app.reader.zoom(by: 0.1) }
+                    .keyboardShortcut("+")
+                Button("Zoom Out") { app.reader.zoom(by: -0.1) }
+                    .keyboardShortcut("-")
+                Button("Actual Size") { app.reader.resetZoom() }
+                    .keyboardShortcut("0")
+                Divider()
+            }
+        }
+    }
+}
